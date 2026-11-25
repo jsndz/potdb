@@ -47,6 +47,12 @@ make
 make test
 make all_tests
 
+# Run standardized benchmark (isolated to 4GB RAM & 2 vCPU cores)
+make bench
+
+# Compare latest benchmark against baseline with delta reporting
+make bench-compare
+
 # Clean build artifacts
 make clean
 ```
@@ -134,10 +140,24 @@ int main(void) {
 
 ## Documentation
 
-- [**Integration Guide**](docs/integration_guide.md): Handbook for embedding potDB via C, CMake, and FFI.
-- [**Durability & Page Cache**](docs/auto_flush.md): Deep-dive into Linux Page Cache, `fsync()`, and durability trade-offs.
-- [**WebAssembly Guide**](docs/wasm_compilation_guide.md): Compiling potDB for client-side web applications.
-- [**Benchmark Report**](docs/benchmark_report.md): Detailed benchmark methodology and memory access analysis.
+Detailed documentation is organized in the [`docs/`](docs/) directory:
+
+- **Guides & Integration**:
+  - [**Integration & Embedding Guide**](docs/guides/integration_guide.md): Handbook for embedding potDB via C, CMake, and FFI.
+  - [**Multi-Stack Integration Architectures**](docs/guides/embedding_approaches.md): Integrating potDB with Python, Node.js, Go, Rust, etc.
+  - [**WebAssembly Compilation Guide**](docs/guides/wasm_compilation_guide.md): Compiling potDB for client-side web applications using Emscripten.
+  - [**Browser Demo Showcase Guide**](docs/guides/demo_guide.md): Architecture of the zero-backend interactive web demo.
+- **Benchmarks & Performance**:
+  - [**Benchmarking & Isolation Guide**](docs/benchmarks/benchmarking_guide.md): Standardized 4GB RAM / 2 vCPU benchmark methodology and replication guide.
+  - [**Benchmark History**](docs/benchmarks/benchmark_history.md): Living release history tracking performance across commits.
+  - [**Benchmark Report**](docs/benchmarks/benchmark_report.md): Detailed benchmark methodology and memory access analysis.
+- **Engine Architecture**:
+  - [**Data Structure & Dimensionality**](docs/architecture/data_structure.md): Time-series and spatial chunk indexing architecture.
+  - [**Binary File Formats & Byte Reading**](docs/architecture/byte_reading.md): Explicit byte serialization vs `#pragma pack(1)`.
+  - [**Durability Modes & Page Cache**](docs/architecture/durability_modes.md): Linux Page Cache writeback and `fsync` durability trade-offs.
+  - [**Engine Storage Design**](docs/architecture/design.md): Design considerations for high-frequency coordinate streaming.
+- **Archive**:
+  - [**Architecture Evolution & Archive**](docs/archive/logs.md): Engineering log detailing the evolution from SQLite clone to spatial time-series engine.
 
 ---
 

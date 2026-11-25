@@ -11,3 +11,5 @@ TODO.md
 build/
 *.db
 *.log
+project.md
+*.json

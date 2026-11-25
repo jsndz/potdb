@@ -15,7 +15,7 @@ ENGINE_OBJS = $(BUILD_DIR)/crc32.o $(BUILD_DIR)/writer.o $(BUILD_DIR)/reader.o
 TEST_UNIT_BIN = $(BUILD_DIR)/test_unit
 TEST_EDGE_BIN = $(BUILD_DIR)/test_edge
 TEST_STRESS_BIN = $(BUILD_DIR)/test_stress
-BENCH_BIN = $(BUILD_DIR)/bench_ptdb
+BENCH_BIN = $(BUILD_DIR)/bench_standard
 
 all: potdb lib
 
@@ -45,8 +45,8 @@ $(TEST_EDGE_BIN): $(TEST_DIR)/test_edge_cases.c $(ENGINE_SRCS) | $(BUILD_DIR)
 $(TEST_STRESS_BIN): $(TEST_DIR)/test_stress.c $(ENGINE_SRCS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $^ -o $@
 
-$(BENCH_BIN): $(BENCH_DIR)/bench_ptdb.c $(ENGINE_SRCS) | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $^ -o $@
+$(BENCH_BIN): $(BENCH_DIR)/bench_standard.c $(ENGINE_SRCS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $^ -lsqlite3 -lm -o $@
 
 test: $(TEST_UNIT_BIN)
 	@./$(TEST_UNIT_BIN)
@@ -58,10 +58,12 @@ stress: $(TEST_STRESS_BIN)
 	@./$(TEST_STRESS_BIN)
 
 bench: $(BENCH_BIN)
-	@./$(BENCH_BIN)
+	@./bench/run_standard.sh
 
-bench-record: $(BENCH_BIN)
-	@./bench/record.sh "$(MSG)" "$(SYNC)" "$(INTERVAL)"
+bench-standard: bench
+
+bench-compare:
+	@python3 bench/compare_standard.py
 
 all_tests: test edge stress
 
@@ -84,4 +86,4 @@ $(WASM_TARGET): $(ENGINE_SRCS)
 clean:
 	rm -rf $(BUILD_DIR) $(WASM_DIR)/potdb.js $(WASM_DIR)/potdb.wasm potdb *.o *.db *.log
 
-.PHONY: all test edge stress bench bench-record all_tests clean potdb lib wasm
+.PHONY: all test edge stress bench bench-standard bench-compare all_tests clean potdb lib wasm
