@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/wait.h>
 
 #define EDGE_DB_2D "edge_test_2d.db"
 #define EDGE_DB_3D "edge_test_3d.db"
@@ -365,6 +366,44 @@ static void test_report_issue_fixes(void)
     printf("  -> PASSED\n");
 }
 
+static void test_writer_file_locking(void)
+{
+    printf("[Edge Test 6] Exclusive Writer File Locking (Single & Multi-Process)...\n");
+    const char *lock_db = "edge_test_lock.db";
+    unlink(lock_db);
+    assert(ptdb_init(lock_db, 2, PTDB_TIME_UNIT_MS) == 0);
+
+    PTDB *db1 = ptdb_open(lock_db, NULL);
+    assert(db1 != NULL);
+
+    // Second writer in same process must fail while db1 is open
+    PTDB *db2 = ptdb_open(lock_db, NULL);
+    assert(db2 == NULL);
+
+    // Second writer in a child process must also fail while db1 is open
+    pid_t pid = fork();
+    assert(pid != -1);
+    if (pid == 0)
+    {
+        PTDB *child_db = ptdb_open(lock_db, NULL);
+        _exit(child_db == NULL ? 0 : 1);
+    }
+    int status = 0;
+    assert(waitpid(pid, &status, 0) == pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+    // Closing db1 releases the lock so a new writer can open it
+    assert(ptdb_close(db1) == 0);
+
+    db2 = ptdb_open(lock_db, NULL);
+    assert(db2 != NULL);
+    assert(ptdb_insert_2d(db2, 1000, 1.0f, 2.0f) == 0);
+    assert(ptdb_close(db2) == 0);
+
+    unlink(lock_db);
+    printf("  -> PASSED\n");
+}
+
 int main(void)
 {
     printf("==================================================\n");
@@ -376,6 +415,7 @@ int main(void)
     test_buffer_and_config_edges();
     test_corrupted_and_malformed_files();
     test_report_issue_fixes();
+    test_writer_file_locking();
 
     printf("==================================================\n");
     printf("       ALL EDGE-CASE TESTS PASSED SUCCESSFULLY!   \n");

@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <errno.h>
 
 struct PTDB {
@@ -159,6 +160,20 @@ PTDB *ptdb_open(const char *filepath, const PTDBConfig *config)
     if (fd == -1)
     {
         perror("ptdb_open: open");
+        return NULL;
+    }
+
+    if (flock(fd, LOCK_EX | LOCK_NB) == -1)
+    {
+        if (errno == EWOULDBLOCK || errno == EAGAIN)
+        {
+            fprintf(stderr, "Error: Database '%s' is already locked by another writer.\n", filepath);
+        }
+        else
+        {
+            perror("ptdb_open: flock");
+        }
+        close(fd);
         return NULL;
     }
 
@@ -758,6 +773,7 @@ int ptdb_close(PTDB *db)
 
     if (db->fd != -1)
     {
+        flock(db->fd, LOCK_UN);
         if (close(db->fd) == -1)
         {
             perror("ptdb_close: close");
