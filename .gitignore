@@ -6,10 +6,11 @@ x.md
 db
 potdb
 compile_commands.json
-TODO.md
+plan.md
 .cache
 build/
 *.db
 *.log
 project.md
 *.json
+docs

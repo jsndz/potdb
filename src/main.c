@@ -2,8 +2,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ptdb.h"
+#include "parse.h"
 
-static void dump_database(const char *filepath)
+static void print_database(const char *filepath)
 {
     PTDBReader *reader = ptdb_reader_open(filepath);
     if (!reader)
@@ -89,8 +90,19 @@ int main(int argc, char *argv[])
 
     if (argc >= 3 && strcmp(argv[2], "init") == 0)
     {
-        uint8_t dim = (argc >= 4) ? (uint8_t)atoi(argv[3]) : 2;
-        uint8_t time_unit = (argc >= 5) ? (uint8_t)atoi(argv[4]) : PTDB_TIME_UNIT_MS;
+        uint8_t dim = 2;
+        uint8_t time_unit = PTDB_TIME_UNIT_MS;
+
+        if (argc >= 4 && !parse_u8(argv[3], &dim))
+        {
+            fprintf(stderr, "Error: Invalid dimension '%s'\n", argv[3]);
+            return 1;
+        }
+        if (argc >= 5 && !parse_u8(argv[4], &time_unit))
+        {
+            fprintf(stderr, "Error: Invalid time_unit '%s'\n", argv[4]);
+            return 1;
+        }
 
         if (dim != 2 && dim != 3)
         {
@@ -109,7 +121,7 @@ int main(int argc, char *argv[])
 
     if (argc >= 3 && (strcmp(argv[2], "select") == 0 || strcmp(argv[2], "dump") == 0))
     {
-        dump_database(db_filename);
+        print_database(db_filename);
         return 0;
     }
 
@@ -130,14 +142,14 @@ int main(int argc, char *argv[])
                 fprintf(stderr, "Usage: %s %s query <min_time> <max_time> <min_x> <max_x> <min_y> <max_y>\n", argv[0], argv[1]);
                 return 1;
             }
-            PTDBQueryRange2D range = {
-                .min_time = (int64_t)atoll(argv[3]),
-                .max_time = (int64_t)atoll(argv[4]),
-                .min_x = (float)atof(argv[5]),
-                .max_x = (float)atof(argv[6]),
-                .min_y = (float)atof(argv[7]),
-                .max_y = (float)atof(argv[8])
-            };
+            PTDBQueryRange2D range = {0};
+            if (!parse_i64(argv[3], &range.min_time) || !parse_i64(argv[4], &range.max_time) ||
+                !parse_float(argv[5], &range.min_x)  || !parse_float(argv[6], &range.max_x)  ||
+                !parse_float(argv[7], &range.min_y)  || !parse_float(argv[8], &range.max_y))
+            {
+                fprintf(stderr, "Error: Invalid numeric argument in 2D query.\n");
+                return 1;
+            }
          
             uint64_t matched = ptdb_query_range_2d(db_filename, &range, print_cb, NULL);
             printf("Matched points: %lu\n", (unsigned long)matched);
@@ -150,16 +162,15 @@ int main(int argc, char *argv[])
                 fprintf(stderr, "Usage: %s %s query <min_time> <max_time> <min_x> <max_x> <min_y> <max_y> <min_z> <max_z>\n", argv[0], argv[1]);
                 return 1;
             }
-            PTDBQueryRange3D range = {
-                .min_time = (int64_t)atoll(argv[3]),
-                .max_time = (int64_t)atoll(argv[4]),
-                .min_x = (float)atof(argv[5]),
-                .max_x = (float)atof(argv[6]),
-                .min_y = (float)atof(argv[7]),
-                .max_y = (float)atof(argv[8]),
-                .min_z = (float)atof(argv[9]),
-                .max_z = (float)atof(argv[10])
-            };
+            PTDBQueryRange3D range = {0};
+            if (!parse_i64(argv[3], &range.min_time) || !parse_i64(argv[4], &range.max_time) ||
+                !parse_float(argv[5], &range.min_x)  || !parse_float(argv[6], &range.max_x)  ||
+                !parse_float(argv[7], &range.min_y)  || !parse_float(argv[8], &range.max_y)  ||
+                !parse_float(argv[9], &range.min_z)  || !parse_float(argv[10], &range.max_z))
+            {
+                fprintf(stderr, "Error: Invalid numeric argument in 3D query.\n");
+                return 1;
+            }
          
             uint64_t matched = ptdb_query_range_3d(db_filename, &range, print_cb3, NULL);
             printf("Matched points: %lu\n", (unsigned long)matched);
@@ -185,9 +196,14 @@ int main(int argc, char *argv[])
                 return 1;
             }
 
-            int64_t timestamp = (int64_t)atoll(argv[3]);
-            float x = (float)atof(argv[4]);
-            float y = (float)atof(argv[5]);
+            int64_t timestamp = 0;
+            float x = 0.0f, y = 0.0f;
+            if (!parse_i64(argv[3], &timestamp) || !parse_float(argv[4], &x) || !parse_float(argv[5], &y))
+            {
+                fprintf(stderr, "Error: Invalid numeric argument in 2D insert.\n");
+                ptdb_close(db);
+                return 1;
+            }
 
             if (ptdb_insert_2d(db, timestamp, x, y) != 0)
             {
@@ -205,10 +221,15 @@ int main(int argc, char *argv[])
                 return 1;
             }
 
-            int64_t timestamp = (int64_t)atoll(argv[3]);
-            float x = (float)atof(argv[4]);
-            float y = (float)atof(argv[5]);
-            float z = (float)atof(argv[6]);
+            int64_t timestamp = 0;
+            float x = 0.0f, y = 0.0f, z = 0.0f;
+            if (!parse_i64(argv[3], &timestamp) || !parse_float(argv[4], &x) ||
+                !parse_float(argv[5], &y)        || !parse_float(argv[6], &z))
+            {
+                fprintf(stderr, "Error: Invalid numeric argument in 3D insert.\n");
+                ptdb_close(db);
+                return 1;
+            }
 
             if (ptdb_insert_3d(db, timestamp, x, y, z) != 0)
             {

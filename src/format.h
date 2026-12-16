@@ -1,9 +1,13 @@
-#ifndef SERIALIZE_H
-#define SERIALIZE_H
+#ifndef PTDB_FORMAT_H
+#define PTDB_FORMAT_H
 
-#include <stdint.h>
+#include "ptdb.h"
 #include <string.h>
-#include "chunk.h"
+
+#define PTDB_CRC32_INIT      0xFFFFFFFFU
+#define PTDB_CRC32_FINAL_XOR 0xFFFFFFFFU
+
+uint32_t crc32_update(uint32_t crc, const void *data, size_t length);
 
 static inline void put_le16(uint8_t *dst, uint16_t val)
 {
