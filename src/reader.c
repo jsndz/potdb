@@ -1,5 +1,6 @@
 
 #include "format.h"
+#include "index.h"
 #include "error.h"
 #include <fcntl.h>
 #include <stdlib.h>
@@ -334,6 +335,20 @@ static uint64_t query_range_common(const char *filepath, const QueryFilter *q)
     int fd = open_query_file(filepath, q->dim);
     if (fd == -1) return 0;
 
+    IndexEntry *idx_entries = NULL;
+    size_t idx_count = 0;
+    if (index_load(filepath, &idx_entries, &idx_count) == 0)
+    {
+        uint64_t start_off = index_find_offset(idx_entries, idx_count, q->min_time);
+        free(idx_entries);
+        if (start_off == UINT64_MAX)
+        {
+            close(fd);
+            return 0;
+        }
+        lseek(fd, (off_t)start_off, SEEK_SET);
+    }
+
     const size_t hdr_size = (q->dim == 2) ? CHUNK_HEADER_2D_SIZE : CHUNK_HEADER_3D_SIZE;
     const size_t point_size = (q->dim == 2) ? sizeof(Point2D) : sizeof(Point3D);
 
@@ -345,6 +360,8 @@ static uint64_t query_range_common(const char *filepath, const QueryFilter *q)
     ChunkMeta m;
     while (read_chunk_meta(fd, q->dim, hdr_buf, hdr_size, &m))
     {
+        if (m.start_time > q->max_time) break;
+
         if (!chunk_overlaps_query(&m, q))
         {
             lseek(fd, m.payload_size, SEEK_CUR);

@@ -401,6 +401,79 @@ static void test_writer_file_locking(void)
     assert(ptdb_close(db2) == 0);
 
     unlink(lock_db);
+    unlink("edge_test_lock.db.idx");
+    printf("  -> PASSED\n");
+}
+
+static void edge_count_2d(const Point2D *pt, void *ud)
+{
+    (void)pt;
+    uint64_t *cnt = (uint64_t *)ud;
+    (*cnt)++;
+}
+
+static void test_sidecar_time_index(void)
+{
+    printf("[Edge Test 7] Sidecar Time Index, Fallback & Auto-Rebuild...\n");
+    const char *idx_db = "edge_test_idx.db";
+    const char *idx_file = "edge_test_idx.db.idx";
+    unlink(idx_db);
+    unlink(idx_file);
+
+    assert(ptdb_init(idx_db, 2, PTDB_TIME_UNIT_MS) == 0);
+    PTDBConfig cfg = { .max_points = 10, .max_time_window_ms = 100000, .sync_mode = PTDB_SYNC_NONE };
+    PTDB *db = ptdb_open(idx_db, &cfg);
+    assert(db != NULL);
+
+    for (int i = 0; i < 100; i++)
+    {
+        assert(ptdb_insert_2d(db, (int64_t)i * 100, (float)i, (float)i) == 0);
+    }
+    assert(ptdb_close(db) == 0);
+
+    // 1. Query using .db.idx
+    PTDBQueryRange2D r = {
+        .min_time = 2500, .max_time = 5400,
+        .min_x = -1e6f, .max_x = 1e6f,
+        .min_y = -1e6f, .max_y = 1e6f
+    };
+    uint64_t indexed_cnt = 0;
+    assert(ptdb_query_range_2d(idx_db, &r, edge_count_2d, &indexed_cnt) == 30);
+
+    // Out-of-bounds future query should return 0 immediately via index
+    PTDBQueryRange2D r_future = {
+        .min_time = 50000, .max_time = 60000,
+        .min_x = -1e6f, .max_x = 1e6f,
+        .min_y = -1e6f, .max_y = 1e6f
+    };
+    uint64_t future_cnt = 0;
+    assert(ptdb_query_range_2d(idx_db, &r_future, edge_count_2d, &future_cnt) == 0);
+
+    // 2. Delete .db.idx and verify linear fallback gives exact same count
+    unlink(idx_file);
+    uint64_t fallback_cnt = 0;
+    assert(ptdb_query_range_2d(idx_db, &r, edge_count_2d, &fallback_cnt) == 30);
+    assert(fallback_cnt == indexed_cnt);
+
+    // 3. Reopen writer -> must automatically rebuild .db.idx
+    db = ptdb_open(idx_db, &cfg);
+    assert(db != NULL);
+    assert(ptdb_insert_2d(db, 10000, 100.0f, 100.0f) == 0);
+    assert(ptdb_close(db) == 0);
+
+    // Verify rebuilt index works for both old and new points
+    uint64_t rebuilt_cnt = 0;
+    assert(ptdb_query_range_2d(idx_db, &r, edge_count_2d, &rebuilt_cnt) == 30);
+    PTDBQueryRange2D r_new = {
+        .min_time = 10000, .max_time = 10000,
+        .min_x = -1e6f, .max_x = 1e6f,
+        .min_y = -1e6f, .max_y = 1e6f
+    };
+    uint64_t new_cnt = 0;
+    assert(ptdb_query_range_2d(idx_db, &r_new, edge_count_2d, &new_cnt) == 1);
+
+    unlink(idx_db);
+    unlink(idx_file);
     printf("  -> PASSED\n");
 }
 
@@ -416,6 +489,7 @@ int main(void)
     test_corrupted_and_malformed_files();
     test_report_issue_fixes();
     test_writer_file_locking();
+    test_sidecar_time_index();
 
     printf("==================================================\n");
     printf("       ALL EDGE-CASE TESTS PASSED SUCCESSFULLY!   \n");

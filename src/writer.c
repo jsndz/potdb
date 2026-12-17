@@ -1,4 +1,5 @@
 #include "format.h"
+#include "index.h"
 #include "error.h"
 #include <fcntl.h>
 #include <stdlib.h>
@@ -10,6 +11,7 @@
 
 struct ptdb_writer {
     int fd;
+    int idx_fd;
     uint8_t dim;
     uint8_t time_unit;
     size_t point_stride;
@@ -134,7 +136,7 @@ static int validate_next_chunk(PTDB *db, off_t *chunk_end_out, int64_t *end_time
     return 1;
 }
 
-static int recover_chunks(PTDB *db, off_t file_length)
+static int recover_chunks(PTDB *db, const char *filepath, off_t file_length)
 {
     if (lseek(db->fd, (off_t)FILE_HEADER_SIZE, SEEK_SET) == -1)
     {
@@ -169,6 +171,7 @@ static int recover_chunks(PTDB *db, off_t file_length)
 
     db->buffered_count = 0;
     db->last_timestamp = found_valid_chunk ? last_chunk_end_time : INT64_MIN;
+    db->idx_fd = index_open_or_rebuild(filepath, db->fd, db->dim, last_valid_offset);
     return PTDB_OK;
 }
 
@@ -265,6 +268,9 @@ int ptdb_flush(PTDB *db)
 
     if (apply_sync_policy(db) != PTDB_OK) return PTDB_ERR_IO;
 
+    index_append(db->idx_fd, db->first_point_timestamp, db->last_timestamp,
+                 (uint64_t)chunk_start, db->config.sync_mode == PTDB_SYNC_ALWAYS);
+
     db->buffered_count = 0;
     return PTDB_OK;
 }
@@ -318,6 +324,7 @@ int ptdb_init(const char *filepath, uint8_t dim, uint8_t time_unit)
 
     sync_parent_directory(filepath);
     close(fd);
+    index_init(filepath);
     return PTDB_OK;
 }
 
@@ -424,6 +431,7 @@ PTDB *ptdb_open(const char *filepath, const PTDBConfig *config)
     }
 
     db->fd = fd;
+    db->idx_fd = -1;
     db->dim = header.dim;
     db->time_unit = header.time_unit;
     db->point_stride = (db->dim == 2) ? sizeof(Point2D) : sizeof(Point3D);
@@ -437,13 +445,14 @@ PTDB *ptdb_open(const char *filepath, const PTDBConfig *config)
         goto fail;
     }
 
-    if (recover_chunks(db, file_length) != PTDB_OK) goto fail;
+    if (recover_chunks(db, filepath, file_length) != PTDB_OK) goto fail;
 
     return db;
 
 fail:
     if (db)
     {
+        if (db->idx_fd != -1) close(db->idx_fd);
         free(db->buffer);
         free(db);
     }
@@ -470,6 +479,13 @@ int ptdb_close(PTDB *db)
 
     free(db->buffer);
     db->buffer = NULL;
+
+    if (db->idx_fd != -1)
+    {
+        if (db->config.sync_mode != PTDB_SYNC_NONE) fsync(db->idx_fd);
+        close(db->idx_fd);
+        db->idx_fd = -1;
+    }
 
     if (db->fd != -1)
     {

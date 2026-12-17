@@ -7,6 +7,23 @@
 #define PTDB_CRC32_INIT      0xFFFFFFFFU
 #define PTDB_CRC32_FINAL_XOR 0xFFFFFFFFU
 
+#define PTDB_INDEX_MAGIC   0x58444950U /* "PIDX" in little-endian */
+#define PTDB_INDEX_VERSION 1
+#define INDEX_HEADER_SIZE  8
+#define INDEX_ENTRY_SIZE   24
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t flags;
+} IndexHeader;
+
+typedef struct {
+    int64_t  start_time;
+    int64_t  end_time;
+    uint64_t chunk_offset;
+} IndexEntry;
+
 uint32_t crc32_update(uint32_t crc, const void *data, size_t length);
 
 static inline void put_le16(uint8_t *dst, uint16_t val)
@@ -152,6 +169,34 @@ static inline void deserialize_chunk_header_3d(ChunkHeader3D *h, const uint8_t *
     h->max_z        = get_le_float(src + 40);
     h->payload_size = get_le32(src + 44);
     h->checksum     = get_le32(src + 48);
+}
+
+static inline void serialize_index_header(uint8_t *dst, const IndexHeader *h)
+{
+    put_le32(dst + 0, h->magic);
+    put_le16(dst + 4, h->version);
+    put_le16(dst + 6, h->flags);
+}
+
+static inline void deserialize_index_header(IndexHeader *h, const uint8_t *src)
+{
+    h->magic   = get_le32(src + 0);
+    h->version = get_le16(src + 4);
+    h->flags   = get_le16(src + 6);
+}
+
+static inline void serialize_index_entry(uint8_t *dst, const IndexEntry *e)
+{
+    put_le64(dst + 0,  (uint64_t)e->start_time);
+    put_le64(dst + 8,  (uint64_t)e->end_time);
+    put_le64(dst + 16, e->chunk_offset);
+}
+
+static inline void deserialize_index_entry(IndexEntry *e, const uint8_t *src)
+{
+    e->start_time   = (int64_t)get_le64(src + 0);
+    e->end_time     = (int64_t)get_le64(src + 8);
+    e->chunk_offset = get_le64(src + 16);
 }
 
 #endif
