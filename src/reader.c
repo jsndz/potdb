@@ -1,6 +1,7 @@
 
 #include "format.h"
 #include "index.h"
+#include "codec.h"
 #include "error.h"
 #include <fcntl.h>
 #include <stdlib.h>
@@ -11,10 +12,13 @@ struct ptdb_reader {
     int fd;
     uint8_t dim;
     uint8_t time_unit;
+    uint8_t compression_mode;
     size_t point_stride;
     size_t chunk_header_size;
     void *points_buffer;
     size_t points_buffer_capacity;
+    uint8_t *comp_buffer;
+    size_t comp_buffer_capacity;
 };
 
 PTDBReader *ptdb_reader_open(const char *filepath)
@@ -61,6 +65,15 @@ PTDBReader *ptdb_reader_open(const char *filepath)
     reader->fd = fd;
     reader->dim = header.dim;
     reader->time_unit = header.time_unit;
+    reader->compression_mode = (uint8_t)(header.reserved & 0xFFU);
+    if (reader->compression_mode != PTDB_COMPRESS_NONE &&
+        reader->compression_mode != PTDB_COMPRESS_DOD)
+    {
+        log_errf("Unsupported compression mode %u in '%s'", reader->compression_mode, filepath);
+        free(reader);
+        close(fd);
+        return NULL;
+    }
     reader->point_stride = (reader->dim == 2) ? sizeof(Point2D) : sizeof(Point3D);
     reader->chunk_header_size = (reader->dim == 2) ? sizeof(ChunkHeader2D) : sizeof(ChunkHeader3D);
     return reader;
@@ -93,6 +106,7 @@ int ptdb_reader_next_chunk(PTDBReader *reader, void *header_out, void **points_o
     }
 
     uint16_t count;
+    int64_t start_time;
     uint32_t payload_size;
     uint32_t expected_checksum;
 
@@ -101,6 +115,7 @@ int ptdb_reader_next_chunk(PTDBReader *reader, void *header_out, void **points_o
         ChunkHeader2D ch;
         deserialize_chunk_header_2d(&ch, header_buf);
         count = ch.count;
+        start_time = ch.start_time;
         payload_size = ch.payload_size;
         expected_checksum = ch.checksum;
         if (header_out) memcpy(header_out, &ch, sizeof(ChunkHeader2D));
@@ -110,45 +125,90 @@ int ptdb_reader_next_chunk(PTDBReader *reader, void *header_out, void **points_o
         ChunkHeader3D ch;
         deserialize_chunk_header_3d(&ch, header_buf);
         count = ch.count;
+        start_time = ch.start_time;
         payload_size = ch.payload_size;
         expected_checksum = ch.checksum;
         if (header_out) memcpy(header_out, &ch, sizeof(ChunkHeader3D));
     }
 
-    if (payload_size != (uint32_t)count * (uint32_t)reader->point_stride)
+    size_t decoded_bytes = (size_t)count * reader->point_stride;
+    if (decoded_bytes > reader->points_buffer_capacity)
     {
-        log_errf("Invalid chunk payload size %u (expected %u)",
-                 payload_size, count * (uint32_t)reader->point_stride);
-        return PTDB_ERR_IO;
-    }
-
-    if (payload_size > reader->points_buffer_capacity)
-    {
-        void *new_buf = realloc(reader->points_buffer, payload_size);
+        void *new_buf = realloc(reader->points_buffer, decoded_bytes);
         if (!new_buf)
         {
             log_sys("ptdb_reader_next_chunk: realloc");
             return PTDB_ERR_IO;
         }
         reader->points_buffer = new_buf;
-        reader->points_buffer_capacity = payload_size;
+        reader->points_buffer_capacity = decoded_bytes;
     }
 
-    ssize_t p_read = read(reader->fd, reader->points_buffer, payload_size);
-    if (p_read != (ssize_t)payload_size)
+    if (reader->compression_mode == PTDB_COMPRESS_NONE)
     {
-        log_errf("Truncated chunk payload (%zd / %u bytes)", p_read, payload_size);
-        return PTDB_ERR_IO;
+        if (payload_size != (uint32_t)decoded_bytes)
+        {
+            log_errf("Invalid chunk payload size %u (expected %zu)", payload_size, decoded_bytes);
+            return PTDB_ERR_IO;
+        }
+        ssize_t p_read = read(reader->fd, reader->points_buffer, payload_size);
+        if (p_read != (ssize_t)payload_size)
+        {
+            log_errf("Truncated chunk payload (%zd / %u bytes)", p_read, payload_size);
+            return PTDB_ERR_IO;
+        }
+        uint32_t crc = crc32_update(PTDB_CRC32_INIT, header_buf, reader->chunk_header_size - 4);
+        crc = crc32_update(crc, reader->points_buffer, payload_size);
+        uint32_t computed_checksum = crc ^ PTDB_CRC32_FINAL_XOR;
+        if (computed_checksum != expected_checksum)
+        {
+            log_errf("Checksum mismatch in chunk (expected 0x%08X, got 0x%08X)",
+                     expected_checksum, computed_checksum);
+            return PTDB_ERR_CHECKSUM;
+        }
     }
-
-    uint32_t crc = crc32_update(PTDB_CRC32_INIT, header_buf, reader->chunk_header_size - 4);
-    crc = crc32_update(crc, reader->points_buffer, payload_size);
-    uint32_t computed_checksum = crc ^ PTDB_CRC32_FINAL_XOR;
-    if (computed_checksum != expected_checksum)
+    else
     {
-        log_errf("Checksum mismatch in chunk (expected 0x%08X, got 0x%08X)",
-                 expected_checksum, computed_checksum);
-        return PTDB_ERR_CHECKSUM;
+        uint32_t coord_bytes = (reader->dim == 2) ? 8U : 12U;
+        if (count == 0 || payload_size < 4U + ((uint32_t)count * coord_bytes) ||
+            payload_size > codec_max_compressed_size(reader->dim, count))
+        {
+            log_errf("Invalid compressed chunk payload size %u", payload_size);
+            return PTDB_ERR_IO;
+        }
+        if (payload_size > reader->comp_buffer_capacity)
+        {
+            uint8_t *new_cbuf = (uint8_t *)realloc(reader->comp_buffer, payload_size);
+            if (!new_cbuf)
+            {
+                log_sys("ptdb_reader_next_chunk: realloc comp");
+                return PTDB_ERR_IO;
+            }
+            reader->comp_buffer = new_cbuf;
+            reader->comp_buffer_capacity = payload_size;
+        }
+        ssize_t p_read = read(reader->fd, reader->comp_buffer, payload_size);
+        if (p_read != (ssize_t)payload_size)
+        {
+            log_errf("Truncated chunk payload (%zd / %u bytes)", p_read, payload_size);
+            return PTDB_ERR_IO;
+        }
+        uint32_t crc = crc32_update(PTDB_CRC32_INIT, header_buf, reader->chunk_header_size - 4);
+        crc = crc32_update(crc, reader->comp_buffer, payload_size);
+        uint32_t computed_checksum = crc ^ PTDB_CRC32_FINAL_XOR;
+        if (computed_checksum != expected_checksum)
+        {
+            log_errf("Checksum mismatch in chunk (expected 0x%08X, got 0x%08X)",
+                     expected_checksum, computed_checksum);
+            return PTDB_ERR_CHECKSUM;
+        }
+        if (codec_decompress_chunk(reader->dim, count, start_time,
+                                   reader->comp_buffer, payload_size,
+                                   (uint8_t *)reader->points_buffer, reader->point_stride) != 0)
+        {
+            log_err("Failed to decompress chunk payload");
+            return PTDB_ERR_IO;
+        }
     }
 
     if (points_out) *points_out = reader->points_buffer;
@@ -181,6 +241,8 @@ void ptdb_reader_close(PTDBReader *reader)
 {
     if (!reader) return;
 
+    free(reader->comp_buffer);
+    reader->comp_buffer = NULL;
     free(reader->points_buffer);
     reader->points_buffer = NULL;
 
@@ -213,7 +275,7 @@ typedef struct {
     uint32_t checksum;
 } ChunkMeta;
 
-static int open_query_file(const char *filepath, uint8_t expected_dim)
+static int open_query_file(const char *filepath, uint8_t expected_dim, uint8_t *comp_mode_out)
 {
     int fd = open(filepath, O_RDONLY);
     if (fd == -1) return -1;
@@ -227,11 +289,14 @@ static int open_query_file(const char *filepath, uint8_t expected_dim)
 
     FileHeader fh;
     deserialize_file_header(&fh, raw_hdr);
-    if (fh.magic != PTDB_FILE_MAGIC || fh.dim != expected_dim)
+    uint8_t comp_mode = (uint8_t)(fh.reserved & 0xFFU);
+    if (fh.magic != PTDB_FILE_MAGIC || fh.dim != expected_dim ||
+        (comp_mode != PTDB_COMPRESS_NONE && comp_mode != PTDB_COMPRESS_DOD))
     {
         close(fd);
         return -1;
     }
+    *comp_mode_out = comp_mode;
     return fd;
 }
 
@@ -332,7 +397,8 @@ static uint64_t emit_matching_points(const uint8_t *payload, uint16_t count, con
 
 static uint64_t query_range_common(const char *filepath, const QueryFilter *q)
 {
-    int fd = open_query_file(filepath, q->dim);
+    uint8_t comp_mode = PTDB_COMPRESS_NONE;
+    int fd = open_query_file(filepath, q->dim, &comp_mode);
     if (fd == -1) return 0;
 
     IndexEntry *idx_entries = NULL;
@@ -355,6 +421,8 @@ static uint64_t query_range_common(const char *filepath, const QueryFilter *q)
     uint8_t hdr_buf[64];
     uint8_t *payload_buf = NULL;
     size_t payload_cap = 0;
+    uint8_t *comp_buf = NULL;
+    size_t comp_cap = 0;
     uint64_t matched_points = 0;
 
     ChunkMeta m;
@@ -368,17 +436,39 @@ static uint64_t query_range_common(const char *filepath, const QueryFilter *q)
             continue;
         }
 
-        if (m.payload_size != (uint32_t)m.count * (uint32_t)point_size) break;
-        if (!ensure_payload_buffer(&payload_buf, &payload_cap, m.payload_size)) break;
-        if (read(fd, payload_buf, m.payload_size) != (ssize_t)m.payload_size) break;
+        uint32_t decoded_bytes = (uint32_t)m.count * (uint32_t)point_size;
+        if (!ensure_payload_buffer(&payload_buf, &payload_cap, decoded_bytes)) break;
 
-        uint32_t crc = crc32_update(PTDB_CRC32_INIT, hdr_buf, hdr_size - 4);
-        crc = crc32_update(crc, payload_buf, m.payload_size);
-        if ((crc ^ PTDB_CRC32_FINAL_XOR) != m.checksum) break;
+        if (comp_mode == PTDB_COMPRESS_NONE)
+        {
+            if (m.payload_size != decoded_bytes) break;
+            if (read(fd, payload_buf, m.payload_size) != (ssize_t)m.payload_size) break;
+
+            uint32_t crc = crc32_update(PTDB_CRC32_INIT, hdr_buf, hdr_size - 4);
+            crc = crc32_update(crc, payload_buf, m.payload_size);
+            if ((crc ^ PTDB_CRC32_FINAL_XOR) != m.checksum) break;
+        }
+        else
+        {
+            uint32_t coord_bytes = (q->dim == 2) ? 8U : 12U;
+            if (m.count == 0 || m.payload_size < 4U + ((uint32_t)m.count * coord_bytes) ||
+                m.payload_size > codec_max_compressed_size(q->dim, m.count)) break;
+            if (!ensure_payload_buffer(&comp_buf, &comp_cap, m.payload_size)) break;
+            if (read(fd, comp_buf, m.payload_size) != (ssize_t)m.payload_size) break;
+
+            uint32_t crc = crc32_update(PTDB_CRC32_INIT, hdr_buf, hdr_size - 4);
+            crc = crc32_update(crc, comp_buf, m.payload_size);
+            if ((crc ^ PTDB_CRC32_FINAL_XOR) != m.checksum) break;
+
+            if (codec_decompress_chunk(q->dim, m.count, m.start_time,
+                                       comp_buf, m.payload_size,
+                                       payload_buf, point_size) != 0) break;
+        }
 
         matched_points += emit_matching_points(payload_buf, m.count, q);
     }
 
+    free(comp_buf);
     free(payload_buf);
     close(fd);
     return matched_points;

@@ -1,5 +1,6 @@
 #include "format.h"
 #include "index.h"
+#include "codec.h"
 #include "error.h"
 #include <fcntl.h>
 #include <stdlib.h>
@@ -20,6 +21,9 @@ struct ptdb_writer {
 
     uint8_t *buffer;
     uint32_t buffered_count;
+    uint8_t compression_mode;
+    uint8_t *comp_buffer;
+    size_t comp_buffer_cap;
     int64_t first_point_timestamp;
     int64_t last_timestamp;
 
@@ -110,7 +114,19 @@ static int validate_next_chunk(PTDB *db, off_t *chunk_end_out, int64_t *end_time
         checksum = ch.checksum;
     }
 
-    if (payload_size != (uint32_t)count * (uint32_t)db->point_stride) return 0;
+    if (db->compression_mode == PTDB_COMPRESS_NONE)
+    {
+        if (payload_size != (uint32_t)count * (uint32_t)db->point_stride) return 0;
+    }
+    else
+    {
+        uint32_t coord_bytes = (db->dim == 2) ? 8U : 12U;
+        if (count == 0 || payload_size < 4U + ((uint32_t)count * coord_bytes) ||
+            payload_size > codec_max_compressed_size(db->dim, count))
+        {
+            return 0;
+        }
+    }
 
     // Reuse db->buffer if the chunk fits; otherwise allocate a temporary buffer. 
     size_t buffer_cap = (size_t)db->config.max_points * db->point_stride;
@@ -183,7 +199,7 @@ static int rollback_chunk_write(int fd, off_t chunk_start, const char *err_msg)
     return PTDB_ERR_IO;
 }
 
-static int write_chunk_header(PTDB *db, off_t chunk_start, uint32_t payload_size)
+static int write_chunk_header(PTDB *db, off_t chunk_start, const uint8_t *payload, uint32_t payload_size)
 {
     uint8_t raw_hdr[64];
     const size_t hdr_size = db->chunk_header_size;
@@ -217,7 +233,7 @@ static int write_chunk_header(PTDB *db, off_t chunk_start, uint32_t payload_size
     }
 
     uint32_t crc = crc32_update(PTDB_CRC32_INIT, raw_hdr, hdr_size - 4);
-    crc = crc32_update(crc, db->buffer, payload_size);
+    crc = crc32_update(crc, payload, payload_size);
     put_le32(raw_hdr + hdr_size - 4, crc ^ PTDB_CRC32_FINAL_XOR);
 
     if (write_all(db->fd, raw_hdr, hdr_size) != (ssize_t)hdr_size)
@@ -258,10 +274,21 @@ int ptdb_flush(PTDB *db)
         return PTDB_ERR_IO;
     }
 
+    const uint8_t *payload = db->buffer;
     uint32_t payload_size = db->buffered_count * (uint32_t)db->point_stride;
-    if (write_chunk_header(db, chunk_start, payload_size) != PTDB_OK) return PTDB_ERR_IO;
+    if (db->compression_mode == PTDB_COMPRESS_DOD)
+    {
+        size_t comp_len = codec_compress_chunk(db->dim, (uint16_t)db->buffered_count,
+                                               db->buffer, db->point_stride,
+                                               db->comp_buffer, db->comp_buffer_cap);
+        if (comp_len == 0) return PTDB_ERR_IO;
+        payload = db->comp_buffer;
+        payload_size = (uint32_t)comp_len;
+    }
 
-    if (write_all(db->fd, db->buffer, payload_size) != (ssize_t)payload_size)
+    if (write_chunk_header(db, chunk_start, payload, payload_size) != PTDB_OK) return PTDB_ERR_IO;
+
+    if (write_all(db->fd, payload, payload_size) != (ssize_t)payload_size)
     {
         return rollback_chunk_write(db->fd, chunk_start, "ptdb_flush: write payload");
     }
@@ -275,11 +302,16 @@ int ptdb_flush(PTDB *db)
     return PTDB_OK;
 }
 
-int ptdb_init(const char *filepath, uint8_t dim, uint8_t time_unit)
+int ptdb_init_ex(const char *filepath, uint8_t dim, uint8_t time_unit, uint8_t compression_mode)
 {
     if (dim != 2 && dim != 3)
     {
         log_errf("Invalid dimension %u (must be 2 or 3)", dim);
+        return PTDB_ERR_IO;
+    }
+    if (compression_mode != PTDB_COMPRESS_NONE && compression_mode != PTDB_COMPRESS_DOD)
+    {
+        log_errf("Invalid compression mode %u", compression_mode);
         return PTDB_ERR_IO;
     }
     if (time_unit == 0) time_unit = PTDB_TIME_UNIT_MS;
@@ -310,7 +342,7 @@ int ptdb_init(const char *filepath, uint8_t dim, uint8_t time_unit)
         .version = PTDB_VERSION,
         .dim = dim,
         .time_unit = time_unit,
-        .reserved = 0
+        .reserved = (uint64_t)compression_mode
     };
     uint8_t raw_hdr[FILE_HEADER_SIZE];
     serialize_file_header(raw_hdr, &header);
@@ -326,6 +358,11 @@ int ptdb_init(const char *filepath, uint8_t dim, uint8_t time_unit)
     close(fd);
     index_init(filepath);
     return PTDB_OK;
+}
+
+int ptdb_init(const char *filepath, uint8_t dim, uint8_t time_unit)
+{
+    return ptdb_init_ex(filepath, dim, time_unit, PTDB_COMPRESS_NONE);
 }
 
 static int read_and_validate_header(int fd, const char *filepath, off_t file_length, FileHeader *out)
@@ -434,6 +471,12 @@ PTDB *ptdb_open(const char *filepath, const PTDBConfig *config)
     db->idx_fd = -1;
     db->dim = header.dim;
     db->time_unit = header.time_unit;
+    db->compression_mode = (uint8_t)(header.reserved & 0xFFU);
+    if (db->compression_mode != PTDB_COMPRESS_NONE && db->compression_mode != PTDB_COMPRESS_DOD)
+    {
+        log_errf("Unsupported compression mode %u in header", db->compression_mode);
+        goto fail;
+    }
     db->point_stride = (db->dim == 2) ? sizeof(Point2D) : sizeof(Point3D);
     db->chunk_header_size = (db->dim == 2) ? sizeof(ChunkHeader2D) : sizeof(ChunkHeader3D);
     init_writer_config(db, config);
@@ -445,6 +488,17 @@ PTDB *ptdb_open(const char *filepath, const PTDBConfig *config)
         goto fail;
     }
 
+    if (db->compression_mode == PTDB_COMPRESS_DOD)
+    {
+        db->comp_buffer_cap = codec_max_compressed_size(db->dim, (uint16_t)db->config.max_points);
+        db->comp_buffer = (uint8_t *)malloc(db->comp_buffer_cap);
+        if (!db->comp_buffer)
+        {
+            log_sys("ptdb_open: malloc compression buffer");
+            goto fail;
+        }
+    }
+
     if (recover_chunks(db, filepath, file_length) != PTDB_OK) goto fail;
 
     return db;
@@ -453,6 +507,7 @@ fail:
     if (db)
     {
         if (db->idx_fd != -1) close(db->idx_fd);
+        free(db->comp_buffer);
         free(db->buffer);
         free(db);
     }
@@ -477,6 +532,8 @@ int ptdb_close(PTDB *db)
         ret = PTDB_ERR_IO;
     }
 
+    free(db->comp_buffer);
+    db->comp_buffer = NULL;
     free(db->buffer);
     db->buffer = NULL;
 

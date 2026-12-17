@@ -477,6 +477,120 @@ static void test_sidecar_time_index(void)
     printf("  -> PASSED\n");
 }
 
+static void test_dod_compression(void)
+{
+    printf("[Edge Test 8] DoD Timestamp Compression (2D, 3D, Jitter, Reopen & Query)...\n");
+    const char *comp_db = "edge_test_comp2d.db";
+    const char *raw_db = "edge_test_raw2d.db";
+    const char *comp_db3 = "edge_test_comp3d.db";
+    unlink(comp_db); unlink("edge_test_comp2d.db.idx");
+    unlink(raw_db);  unlink("edge_test_raw2d.db.idx");
+    unlink(comp_db3); unlink("edge_test_comp3d.db.idx");
+
+    assert(ptdb_init_ex(comp_db, 2, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_DOD) == 0);
+    assert(ptdb_init(raw_db, 2, PTDB_TIME_UNIT_MS) == 0);
+
+    PTDBConfig cfg = { .max_points = 500, .max_time_window_ms = 1000000, .sync_mode = PTDB_SYNC_NONE };
+    PTDB *db_c = ptdb_open(comp_db, &cfg);
+    PTDB *db_r = ptdb_open(raw_db, &cfg);
+    assert(db_c != NULL && db_r != NULL);
+
+    // 1000 points covering DoD == 0, small jitter, medium jitter, and large jump
+    int64_t expected_ts[1001];
+    int64_t ts = 1000000;
+    for (int i = 0; i < 1000; i++)
+    {
+        if (i == 10) ts += 15;         // +5 DoD
+        else if (i == 20) ts += 120;   // +105 DoD
+        else if (i == 30) ts += 1200;  // +1080 DoD
+        else if (i == 40) ts += 50000; // >2048 fallback DoD
+        else ts += 10;                 // 0 DoD
+
+        expected_ts[i] = ts;
+        float x = (float)i * 0.5f;
+        float y = (float)i * -0.25f;
+        assert(ptdb_insert_2d(db_c, ts, x, y) == 0);
+        assert(ptdb_insert_2d(db_r, ts, x, y) == 0);
+    }
+    assert(ptdb_close(db_c) == 0);
+    assert(ptdb_close(db_r) == 0);
+
+    // Verify compressed file is significantly smaller than uncompressed
+    int fd_c = open(comp_db, O_RDONLY);
+    int fd_r = open(raw_db, O_RDONLY);
+    off_t sz_c = lseek(fd_c, 0, SEEK_END);
+    off_t sz_r = lseek(fd_r, 0, SEEK_END);
+    close(fd_c);
+    close(fd_r);
+    assert(sz_c < (sz_r * 2) / 3);
+
+    // Reopen compressed DB and append a 1-point chunk (count == 1 edge case)
+    db_c = ptdb_open(comp_db, &cfg);
+    assert(db_c != NULL);
+    expected_ts[1000] = ts + 777;
+    assert(ptdb_insert_2d(db_c, expected_ts[1000], 500.0f, -250.0f) == 0);
+    assert(ptdb_close(db_c) == 0);
+
+    // Verify every single point roundtrips bit-for-bit via PTDBReader
+    PTDBReader *reader = ptdb_reader_open(comp_db);
+    assert(reader != NULL);
+    ChunkHeader2D ch;
+    void *pts = NULL;
+    uint32_t cnt = 0;
+    int idx = 0;
+    while (ptdb_reader_next_chunk(reader, &ch, &pts, &cnt) == 1)
+    {
+        for (uint32_t j = 0; j < cnt; j++)
+        {
+            Point2D pt;
+            ptdb_get_point_2d(pts, j, &pt);
+            assert(pt.timestamp == expected_ts[idx]);
+            if (idx < 1000)
+            {
+                assert(pt.x == (float)idx * 0.5f);
+                assert(pt.y == (float)idx * -0.25f);
+            }
+            idx++;
+        }
+    }
+    assert(idx == 1001);
+    ptdb_reader_close(reader);
+
+    // Verify indexed range query on compressed chunks
+    PTDBQueryRange2D rq = {
+        .min_time = expected_ts[250], .max_time = expected_ts[749],
+        .min_x = -1e6f, .max_x = 1e6f,
+        .min_y = -1e6f, .max_y = 1e6f
+    };
+    uint64_t q_cnt = 0;
+    assert(ptdb_query_range_2d(comp_db, &rq, edge_count_2d, &q_cnt) == 500);
+
+    // Verify 3D compression roundtrip
+    assert(ptdb_init_ex(comp_db3, 3, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_DOD) == 0);
+    PTDB *db3 = ptdb_open(comp_db3, &cfg);
+    assert(db3 != NULL);
+    for (int i = 0; i < 50; i++)
+    {
+        assert(ptdb_insert_3d(db3, 2000 + (int64_t)i * 10, (float)i, (float)i * 2.0f, (float)i * 3.0f) == 0);
+    }
+    assert(ptdb_close(db3) == 0);
+
+    PTDBReader *r3 = ptdb_reader_open(comp_db3);
+    assert(r3 != NULL);
+    ChunkHeader3D ch3;
+    assert(ptdb_reader_next_chunk(r3, &ch3, &pts, &cnt) == 1);
+    assert(cnt == 50);
+    Point3D p3;
+    ptdb_get_point_3d(pts, 49, &p3);
+    assert(p3.timestamp == 2000 + 490 && p3.x == 49.0f && p3.y == 98.0f && p3.z == 147.0f);
+    ptdb_reader_close(r3);
+
+    unlink(comp_db); unlink("edge_test_comp2d.db.idx");
+    unlink(raw_db);  unlink("edge_test_raw2d.db.idx");
+    unlink(comp_db3); unlink("edge_test_comp3d.db.idx");
+    printf("  -> PASSED\n");
+}
+
 int main(void)
 {
     printf("==================================================\n");
@@ -490,6 +604,7 @@ int main(void)
     test_report_issue_fixes();
     test_writer_file_locking();
     test_sidecar_time_index();
+    test_dod_compression();
 
     printf("==================================================\n");
     printf("       ALL EDGE-CASE TESTS PASSED SUCCESSFULLY!   \n");

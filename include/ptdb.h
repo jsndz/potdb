@@ -28,6 +28,9 @@ extern "C" {
 #define PTDB_DEFAULT_SYNC_MODE PTDB_SYNC_ALWAYS
 #define PTDB_DEFAULT_SYNC_INTERVAL_FLUSHES 10
 
+#define PTDB_COMPRESS_NONE 0
+#define PTDB_COMPRESS_DOD  1
+
 typedef enum {
     PTDB_OK = 0,
     PTDB_ERR_IO = -1,
@@ -89,6 +92,7 @@ typedef struct {
     uint32_t max_time_window_ms;
     uint8_t  sync_mode;
     uint32_t sync_interval_flushes;
+    uint8_t  compression_mode;
 } PTDBConfig;
 
 typedef struct {
@@ -112,6 +116,7 @@ typedef void (*ptdb_point_3d_callback)(const Point3D *point, void *user_data);
 typedef struct ptdb_writer PTDB;
 
 int ptdb_init(const char *filepath, uint8_t dim, uint8_t time_unit);
+int ptdb_init_ex(const char *filepath, uint8_t dim, uint8_t time_unit, uint8_t compression_mode);
 PTDB *ptdb_open(const char *filepath, const PTDBConfig *config);
 int ptdb_close(PTDB *db);
 uint8_t ptdb_get_dim(const PTDB *db);
