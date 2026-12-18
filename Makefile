@@ -9,8 +9,8 @@ BUILD_DIR = build
 
 TARGET = $(BUILD_DIR)/potdb
 LIB_TARGET = $(BUILD_DIR)/libptdb.a
-ENGINE_SRCS = $(SRC_DIR)/crc32.c $(SRC_DIR)/index.c $(SRC_DIR)/codec.c $(SRC_DIR)/writer.c $(SRC_DIR)/reader.c
-ENGINE_OBJS = $(BUILD_DIR)/crc32.o $(BUILD_DIR)/index.o $(BUILD_DIR)/codec.o $(BUILD_DIR)/writer.o $(BUILD_DIR)/reader.o
+ENGINE_SRCS = $(SRC_DIR)/crc32.c $(SRC_DIR)/index.c $(SRC_DIR)/spatial_index.c $(SRC_DIR)/codec.c $(SRC_DIR)/writer.c $(SRC_DIR)/reader.c
+ENGINE_OBJS = $(BUILD_DIR)/crc32.o $(BUILD_DIR)/index.o $(BUILD_DIR)/spatial_index.o $(BUILD_DIR)/codec.o $(BUILD_DIR)/writer.o $(BUILD_DIR)/reader.o
 
 TEST_UNIT_BIN = $(BUILD_DIR)/test_unit
 TEST_EDGE_BIN = $(BUILD_DIR)/test_edge
@@ -84,6 +84,6 @@ $(WASM_TARGET): $(ENGINE_SRCS)
 		-o $@
 
 clean:
-	rm -rf $(BUILD_DIR) $(WASM_DIR)/potdb.js $(WASM_DIR)/potdb.wasm potdb *.o *.db *.idx *.log
+	rm -rf $(BUILD_DIR) $(WASM_DIR)/potdb.js $(WASM_DIR)/potdb.wasm potdb *.o *.db *.idx *.sidx *.log
 
 .PHONY: all test edge stress bench bench-standard bench-compare all_tests clean potdb lib wasm

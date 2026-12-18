@@ -93,6 +93,7 @@ typedef struct {
     uint8_t  sync_mode;
     uint32_t sync_interval_flushes;
     uint8_t  compression_mode;
+    bool     enable_spatial_index;
 } PTDBConfig;
 
 typedef struct {
@@ -138,8 +139,10 @@ void ptdb_get_point_3d(const void *points, uint32_t index, Point3D *out);
 void ptdb_reader_close(PTDBReader *reader);
 uint8_t ptdb_reader_get_dim(const PTDBReader *reader);
 
-uint64_t ptdb_query_range_2d(const char *filepath, const PTDBQueryRange2D *range, ptdb_point_2d_callback callback, void *user_data);
-uint64_t ptdb_query_range_3d(const char *filepath, const PTDBQueryRange3D *range, ptdb_point_3d_callback callback, void *user_data);
+uint64_t ptdb_query_range_2d(PTDBReader *reader, const PTDBQueryRange2D *range, ptdb_point_2d_callback callback, void *user_data);
+uint64_t ptdb_query_range_3d(PTDBReader *reader, const PTDBQueryRange3D *range, ptdb_point_3d_callback callback, void *user_data);
+
+int ptdb_build_spatial_index(const char *filepath);
 
 #ifdef __cplusplus
 }

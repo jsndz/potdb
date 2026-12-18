@@ -199,6 +199,7 @@ int main(int argc, char **argv)
     double hot_ms[3];
     double cold_ms[3];
 
+    PTDBReader *bench_reader = ptdb_reader_open(STANDARD_DB);
     for (int i = 0; i < 3; i++)
     {
         PTDBQueryRange2D q = {
@@ -208,7 +209,7 @@ int main(int argc, char **argv)
         };
         uint64_t matched_hot = 0;
         uint64_t h0 = get_time_ns();
-        ptdb_query_range_2d(STANDARD_DB, &q, count_cb, &matched_hot);
+        ptdb_query_range_2d(bench_reader, &q, count_cb, &matched_hot);
         uint64_t h1 = get_time_ns();
         hot_ms[i] = (double)(h1 - h0) / 1e6;
 
@@ -222,13 +223,14 @@ int main(int argc, char **argv)
 
         uint64_t matched_cold = 0;
         uint64_t c0 = get_time_ns();
-        ptdb_query_range_2d(STANDARD_DB, &q, count_cb, &matched_cold);
+        ptdb_query_range_2d(bench_reader, &q, count_cb, &matched_cold);
         uint64_t c1 = get_time_ns();
         cold_ms[i] = (double)(c1 - c0) / 1e6;
 
         printf("%-26s | %'12lu | %10.3f ms | %10.3f ms\n",
                q_cases[i].name, matched_hot, hot_ms[i], cold_ms[i]);
     }
+    ptdb_reader_close(bench_reader);
     unlink(STANDARD_DB);
 
     // -------------------------------------------------------------------------

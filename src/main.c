@@ -151,7 +151,10 @@ int main(int argc, char *argv[])
                 return 1;
             }
          
-            uint64_t matched = ptdb_query_range_2d(db_filename, &range, print_cb, NULL);
+            PTDBReader *qr = ptdb_reader_open(db_filename);
+            if (!qr) return 1;
+            uint64_t matched = ptdb_query_range_2d(qr, &range, print_cb, NULL);
+            ptdb_reader_close(qr);
             printf("Matched points: %lu\n", (unsigned long)matched);
             return 0;
         }
@@ -172,7 +175,10 @@ int main(int argc, char *argv[])
                 return 1;
             }
          
-            uint64_t matched = ptdb_query_range_3d(db_filename, &range, print_cb3, NULL);
+            PTDBReader *qr = ptdb_reader_open(db_filename);
+            if (!qr) return 1;
+            uint64_t matched = ptdb_query_range_3d(qr, &range, print_cb3, NULL);
+            ptdb_reader_close(qr);
             printf("Matched points: %lu\n", (unsigned long)matched);
             return 0;
         }

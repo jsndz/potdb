@@ -431,14 +431,16 @@ static void test_sidecar_time_index(void)
     }
     assert(ptdb_close(db) == 0);
 
-    // 1. Query using .db.idx
+    // 1. Query using .db.idx via a stateful PTDBReader
+    PTDBReader *qr_idx = ptdb_reader_open(idx_db);
+    assert(qr_idx != NULL);
     PTDBQueryRange2D r = {
         .min_time = 2500, .max_time = 5400,
         .min_x = -1e6f, .max_x = 1e6f,
         .min_y = -1e6f, .max_y = 1e6f
     };
     uint64_t indexed_cnt = 0;
-    assert(ptdb_query_range_2d(idx_db, &r, edge_count_2d, &indexed_cnt) == 30);
+    assert(ptdb_query_range_2d(qr_idx, &r, edge_count_2d, &indexed_cnt) == 30);
 
     // Out-of-bounds future query should return 0 immediately via index
     PTDBQueryRange2D r_future = {
@@ -447,12 +449,12 @@ static void test_sidecar_time_index(void)
         .min_y = -1e6f, .max_y = 1e6f
     };
     uint64_t future_cnt = 0;
-    assert(ptdb_query_range_2d(idx_db, &r_future, edge_count_2d, &future_cnt) == 0);
+    assert(ptdb_query_range_2d(qr_idx, &r_future, edge_count_2d, &future_cnt) == 0);
 
-    // 2. Delete .db.idx and verify linear fallback gives exact same count
+    // 2. Delete .db.idx and verify linear fallback gives exact same count on same reader
     unlink(idx_file);
     uint64_t fallback_cnt = 0;
-    assert(ptdb_query_range_2d(idx_db, &r, edge_count_2d, &fallback_cnt) == 30);
+    assert(ptdb_query_range_2d(qr_idx, &r, edge_count_2d, &fallback_cnt) == 30);
     assert(fallback_cnt == indexed_cnt);
 
     // 3. Reopen writer -> must automatically rebuild .db.idx
@@ -461,16 +463,17 @@ static void test_sidecar_time_index(void)
     assert(ptdb_insert_2d(db, 10000, 100.0f, 100.0f) == 0);
     assert(ptdb_close(db) == 0);
 
-    // Verify rebuilt index works for both old and new points
+    // Verify cached reader refreshes rebuilt index for both old and new points
     uint64_t rebuilt_cnt = 0;
-    assert(ptdb_query_range_2d(idx_db, &r, edge_count_2d, &rebuilt_cnt) == 30);
+    assert(ptdb_query_range_2d(qr_idx, &r, edge_count_2d, &rebuilt_cnt) == 30);
     PTDBQueryRange2D r_new = {
         .min_time = 10000, .max_time = 10000,
         .min_x = -1e6f, .max_x = 1e6f,
         .min_y = -1e6f, .max_y = 1e6f
     };
     uint64_t new_cnt = 0;
-    assert(ptdb_query_range_2d(idx_db, &r_new, edge_count_2d, &new_cnt) == 1);
+    assert(ptdb_query_range_2d(qr_idx, &r_new, edge_count_2d, &new_cnt) == 1);
+    ptdb_reader_close(qr_idx);
 
     unlink(idx_db);
     unlink(idx_file);
@@ -557,13 +560,16 @@ static void test_dod_compression(void)
     ptdb_reader_close(reader);
 
     // Verify indexed range query on compressed chunks
+    PTDBReader *qr_comp = ptdb_reader_open(comp_db);
+    assert(qr_comp != NULL);
     PTDBQueryRange2D rq = {
         .min_time = expected_ts[250], .max_time = expected_ts[749],
         .min_x = -1e6f, .max_x = 1e6f,
         .min_y = -1e6f, .max_y = 1e6f
     };
     uint64_t q_cnt = 0;
-    assert(ptdb_query_range_2d(comp_db, &rq, edge_count_2d, &q_cnt) == 500);
+    assert(ptdb_query_range_2d(qr_comp, &rq, edge_count_2d, &q_cnt) == 500);
+    ptdb_reader_close(qr_comp);
 
     // Verify 3D compression roundtrip
     assert(ptdb_init_ex(comp_db3, 3, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_DOD) == 0);
@@ -591,6 +597,135 @@ static void test_dod_compression(void)
     printf("  -> PASSED\n");
 }
 
+static void edge_count_3d(const Point3D *pt, void *user_data)
+{
+    (void)pt;
+    (*(uint64_t *)user_data)++;
+}
+
+static void test_spatial_index(void)
+{
+    printf("[Edge Test 9] STR R-Tree Spatial Index (2D, 3D, Tail Scan & Fallback)...\n");
+    const char *s2_db = "edge_test_sidx2d.db";
+    const char *s2_idx = "edge_test_sidx2d.db.idx";
+    const char *s2_sidx = "edge_test_sidx2d.db.sidx";
+    const char *s3_db = "edge_test_sidx3d.db";
+    const char *s3_idx = "edge_test_sidx3d.db.idx";
+    const char *s3_sidx = "edge_test_sidx3d.db.sidx";
+
+    unlink(s2_db); unlink(s2_idx); unlink(s2_sidx);
+    unlink(s3_db); unlink(s3_idx); unlink(s3_sidx);
+
+    assert(ptdb_init(s2_db, 2, PTDB_TIME_UNIT_MS) == 0);
+    PTDBConfig cfg = {
+        .max_points = 10,
+        .max_time_window_ms = 1000000,
+        .sync_mode = PTDB_SYNC_NONE,
+        .enable_spatial_index = true
+    };
+    PTDB *db = ptdb_open(s2_db, &cfg);
+    assert(db != NULL);
+
+    // 50 chunks across a 10x5 grid; each chunk has 10 points at (gx*100 + k, gy*100 + k)
+    int64_t ts = 1000;
+    for (int c = 0; c < 50; c++)
+    {
+        float gx = (float)(c % 10) * 100.0f;
+        float gy = (float)(c / 10) * 100.0f;
+        for (int k = 0; k < 10; k++)
+        {
+            assert(ptdb_insert_2d(db, ts++, gx + (float)k, gy + (float)k) == 0);
+        }
+    }
+    assert(ptdb_close(db) == 0);
+    assert(access(s2_sidx, F_OK) == 0);
+
+    // 1. Pure spatial query (all time) targeting cell (3, 2) => x in [300,309], y in [200,209]
+    PTDBReader *qr2 = ptdb_reader_open(s2_db);
+    assert(qr2 != NULL);
+    PTDBQueryRange2D r2 = {
+        .min_time = 0, .max_time = INT64_MAX,
+        .min_x = 300.0f, .max_x = 309.0f,
+        .min_y = 200.0f, .max_y = 209.0f
+    };
+    uint64_t cnt = 0;
+    assert(ptdb_query_range_2d(qr2, &r2, edge_count_2d, &cnt) == 10);
+    assert(cnt == 10);
+
+    // Empty spatial region (reuses cached .db.sidx)
+    PTDBQueryRange2D r2_empty = {
+        .min_time = 0, .max_time = INT64_MAX,
+        .min_x = 5000.0f, .max_x = 5010.0f,
+        .min_y = 5000.0f, .max_y = 5010.0f
+    };
+    uint64_t empty_cnt = 0;
+    assert(ptdb_query_range_2d(qr2, &r2_empty, edge_count_2d, &empty_cnt) == 0);
+
+    // 2. Delete .db.sidx -> fallback must match, then standalone ptdb_build_spatial_index() restores it
+    unlink(s2_sidx);
+    uint64_t fb_cnt = 0;
+    assert(ptdb_query_range_2d(qr2, &r2, edge_count_2d, &fb_cnt) == 10);
+    assert(fb_cnt == 10);
+
+    assert(ptdb_build_spatial_index(s2_db) == 0);
+    assert(access(s2_sidx, F_OK) == 0);
+    uint64_t rebuilt_cnt = 0;
+    assert(ptdb_query_range_2d(qr2, &r2, edge_count_2d, &rebuilt_cnt) == 10);
+    assert(rebuilt_cnt == 10);
+
+    // 3. Live-writer tail scan: flush 10 new points into cell (3,2) without closing yet
+    db = ptdb_open(s2_db, &cfg);
+    assert(db != NULL);
+    for (int k = 0; k < 10; k++)
+    {
+        assert(ptdb_insert_2d(db, ts++, 300.0f + (float)k, 200.0f + (float)k) == 0);
+    }
+    uint64_t tail_cnt = 0;
+    assert(ptdb_query_range_2d(qr2, &r2, edge_count_2d, &tail_cnt) == 20);
+    assert(tail_cnt == 20);
+    assert(ptdb_close(db) == 0);
+
+    uint64_t after_close_cnt = 0;
+    assert(ptdb_query_range_2d(qr2, &r2, edge_count_2d, &after_close_cnt) == 20);
+    assert(after_close_cnt == 20);
+    ptdb_reader_close(qr2);
+
+    // 4. 3D STR R-Tree with Z-axis filtering
+    assert(ptdb_init(s3_db, 3, PTDB_TIME_UNIT_MS) == 0);
+    PTDB *db3 = ptdb_open(s3_db, &cfg);
+    assert(db3 != NULL);
+    int64_t ts3 = 1000;
+    for (int c = 0; c < 30; c++)
+    {
+        float gx = (float)(c % 5) * 50.0f;
+        float gy = (float)((c / 5) % 3) * 50.0f;
+        float gz = (float)(c / 15) * 50.0f;
+        for (int k = 0; k < 10; k++)
+        {
+            assert(ptdb_insert_3d(db3, ts3++, gx + (float)k, gy + (float)k, gz + (float)k) == 0);
+        }
+    }
+    assert(ptdb_close(db3) == 0);
+    assert(access(s3_sidx, F_OK) == 0);
+
+    PTDBReader *qr3 = ptdb_reader_open(s3_db);
+    assert(qr3 != NULL);
+    PTDBQueryRange3D r3 = {
+        .min_time = 0, .max_time = INT64_MAX,
+        .min_x = 100.0f, .max_x = 109.0f,
+        .min_y = 50.0f,  .max_y = 59.0f,
+        .min_z = 50.0f,  .max_z = 59.0f
+    };
+    uint64_t cnt3 = 0;
+    assert(ptdb_query_range_3d(qr3, &r3, edge_count_3d, &cnt3) == 10);
+    assert(cnt3 == 10);
+    ptdb_reader_close(qr3);
+
+    unlink(s2_db); unlink(s2_idx); unlink(s2_sidx);
+    unlink(s3_db); unlink(s3_idx); unlink(s3_sidx);
+    printf("  -> PASSED\n");
+}
+
 int main(void)
 {
     printf("==================================================\n");
@@ -605,6 +740,7 @@ int main(void)
     test_writer_file_locking();
     test_sidecar_time_index();
     test_dod_compression();
+    test_spatial_index();
 
     printf("==================================================\n");
     printf("       ALL EDGE-CASE TESTS PASSED SUCCESSFULLY!   \n");

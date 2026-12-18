@@ -1,5 +1,6 @@
 #include "format.h"
 #include "index.h"
+#include "spatial_index.h"
 #include "codec.h"
 #include "error.h"
 #include <fcntl.h>
@@ -13,6 +14,7 @@
 struct ptdb_writer {
     int fd;
     int idx_fd;
+    char *filepath;
     uint8_t dim;
     uint8_t time_unit;
     size_t point_stride;
@@ -32,6 +34,7 @@ struct ptdb_writer {
     float min_z, max_z;
 
     uint32_t flushes_since_sync;
+    bool has_new_chunks;
 };
 
 static ssize_t write_all(int fd, const void *buf, size_t count)
@@ -298,6 +301,7 @@ int ptdb_flush(PTDB *db)
     index_append(db->idx_fd, db->first_point_timestamp, db->last_timestamp,
                  (uint64_t)chunk_start, db->config.sync_mode == PTDB_SYNC_ALWAYS);
 
+    db->has_new_chunks = true;
     db->buffered_count = 0;
     return PTDB_OK;
 }
@@ -428,7 +432,9 @@ static void init_writer_config(PTDB *db, const PTDBConfig *config)
     db->config.sync_interval_flushes = (config && config->sync_interval_flushes > 0)
                                            ? config->sync_interval_flushes
                                            : PTDB_DEFAULT_SYNC_INTERVAL_FLUSHES;
+    db->config.enable_spatial_index = config ? config->enable_spatial_index : false;
     db->flushes_since_sync = 0;
+    db->has_new_chunks = false;
 }
 
 PTDB *ptdb_open(const char *filepath, const PTDBConfig *config)
@@ -469,6 +475,12 @@ PTDB *ptdb_open(const char *filepath, const PTDBConfig *config)
 
     db->fd = fd;
     db->idx_fd = -1;
+    db->filepath = strdup(filepath);
+    if (!db->filepath)
+    {
+        log_sys("ptdb_open: strdup filepath");
+        goto fail;
+    }
     db->dim = header.dim;
     db->time_unit = header.time_unit;
     db->compression_mode = (uint8_t)(header.reserved & 0xFFU);
@@ -507,6 +519,7 @@ fail:
     if (db)
     {
         if (db->idx_fd != -1) close(db->idx_fd);
+        free(db->filepath);
         free(db->comp_buffer);
         free(db->buffer);
         free(db);
@@ -532,6 +545,17 @@ int ptdb_close(PTDB *db)
         ret = PTDB_ERR_IO;
     }
 
+    if (db->config.enable_spatial_index && db->has_new_chunks && db->fd != -1 && db->filepath)
+    {
+        off_t valid_end = lseek(db->fd, 0, SEEK_END);
+        if (valid_end >= (off_t)FILE_HEADER_SIZE)
+        {
+            spatial_index_build(db->filepath, db->fd, db->dim, valid_end);
+        }
+    }
+
+    free(db->filepath);
+    db->filepath = NULL;
     free(db->comp_buffer);
     db->comp_buffer = NULL;
     free(db->buffer);

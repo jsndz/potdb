@@ -273,13 +273,16 @@ static void test_range_query(void)
     }
     assert(ptdb_close(db) == 0);
 
+    PTDBReader *qr = ptdb_reader_open(TEST_DB_2D);
+    assert(qr != NULL);
+
     PTDBQueryRange2D q1 = {
         .min_time = 1000, .max_time = 1200,
         .min_x = 0.0f, .max_x = 20.0f,
         .min_y = 0.0f, .max_y = 20.0f
     };
     uint32_t count = 0;
-    uint64_t matched = ptdb_query_range_2d(TEST_DB_2D, &q1, count_cb_2d, &count);
+    uint64_t matched = ptdb_query_range_2d(qr, &q1, count_cb_2d, &count);
     assert(matched == 21);
     assert(count == 21);
 
@@ -289,8 +292,9 @@ static void test_range_query(void)
         .min_y = 0.0f, .max_y = 100.0f
     };
     count = 0;
-    matched = ptdb_query_range_2d(TEST_DB_2D, &q_spatial_miss, count_cb_2d, &count);
+    matched = ptdb_query_range_2d(qr, &q_spatial_miss, count_cb_2d, &count);
     assert(matched == 0);
+    ptdb_reader_close(qr);
 
     unlink(TEST_DB_2D);
     printf("  -> PASSED\n");

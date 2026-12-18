@@ -1,15 +1,19 @@
 
 #include "format.h"
 #include "index.h"
+#include "spatial_index.h"
 #include "codec.h"
 #include "error.h"
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 struct ptdb_reader {
     int fd;
+    char *filepath;
     uint8_t dim;
     uint8_t time_unit;
     uint8_t compression_mode;
@@ -19,6 +23,19 @@ struct ptdb_reader {
     size_t points_buffer_capacity;
     uint8_t *comp_buffer;
     size_t comp_buffer_capacity;
+
+    IndexEntry *idx_entries;
+    size_t idx_count;
+    bool idx_loaded;
+    off_t idx_stat_size;
+    time_t idx_stat_mtime;
+    ino_t idx_stat_ino;
+
+    SpatialIndex sidx;
+    bool sidx_loaded;
+    off_t sidx_stat_size;
+    time_t sidx_stat_mtime;
+    ino_t sidx_stat_ino;
 };
 
 PTDBReader *ptdb_reader_open(const char *filepath)
@@ -63,6 +80,14 @@ PTDBReader *ptdb_reader_open(const char *filepath)
     }
 
     reader->fd = fd;
+    reader->filepath = strdup(filepath);
+    if (!reader->filepath)
+    {
+        log_sys("ptdb_reader_open: strdup filepath");
+        free(reader);
+        close(fd);
+        return NULL;
+    }
     reader->dim = header.dim;
     reader->time_unit = header.time_unit;
     reader->compression_mode = (uint8_t)(header.reserved & 0xFFU);
@@ -241,6 +266,19 @@ void ptdb_reader_close(PTDBReader *reader)
 {
     if (!reader) return;
 
+    free(reader->idx_entries);
+    reader->idx_entries = NULL;
+    reader->idx_count = 0;
+    reader->idx_loaded = false;
+
+    if (reader->sidx_loaded)
+    {
+        spatial_index_free(&reader->sidx);
+        reader->sidx_loaded = false;
+    }
+
+    free(reader->filepath);
+    reader->filepath = NULL;
     free(reader->comp_buffer);
     reader->comp_buffer = NULL;
     free(reader->points_buffer);
@@ -275,29 +313,98 @@ typedef struct {
     uint32_t checksum;
 } ChunkMeta;
 
-static int open_query_file(const char *filepath, uint8_t expected_dim, uint8_t *comp_mode_out)
+static bool ensure_reader_buffer(void **buf, size_t *cap, uint32_t needed)
 {
-    int fd = open(filepath, O_RDONLY);
-    if (fd == -1) return -1;
+    if (needed <= *cap) return true;
+    void *new_buf = realloc(*buf, needed);
+    if (!new_buf) return false;
+    *buf = new_buf;
+    *cap = needed;
+    return true;
+}
 
-    uint8_t raw_hdr[FILE_HEADER_SIZE];
-    if (read(fd, raw_hdr, FILE_HEADER_SIZE) != (ssize_t)FILE_HEADER_SIZE)
+static bool refresh_spatial_index(PTDBReader *reader)
+{
+    char sidx_path[1024];
+    if (!reader->filepath ||
+        snprintf(sidx_path, sizeof(sidx_path), "%s.sidx", reader->filepath) >= (int)sizeof(sidx_path))
     {
-        close(fd);
-        return -1;
+        return false;
     }
 
-    FileHeader fh;
-    deserialize_file_header(&fh, raw_hdr);
-    uint8_t comp_mode = (uint8_t)(fh.reserved & 0xFFU);
-    if (fh.magic != PTDB_FILE_MAGIC || fh.dim != expected_dim ||
-        (comp_mode != PTDB_COMPRESS_NONE && comp_mode != PTDB_COMPRESS_DOD))
+    struct stat st;
+    if (stat(sidx_path, &st) != 0)
     {
-        close(fd);
-        return -1;
+        if (reader->sidx_loaded)
+        {
+            spatial_index_free(&reader->sidx);
+            reader->sidx_loaded = false;
+        }
+        return false;
     }
-    *comp_mode_out = comp_mode;
-    return fd;
+
+    if (reader->sidx_loaded &&
+        st.st_size == reader->sidx_stat_size &&
+        st.st_mtime == reader->sidx_stat_mtime &&
+        st.st_ino == reader->sidx_stat_ino)
+    {
+        return true;
+    }
+
+    if (reader->sidx_loaded)
+    {
+        spatial_index_free(&reader->sidx);
+        reader->sidx_loaded = false;
+    }
+
+    if (spatial_index_load(reader->filepath, &reader->sidx) != 0) return false;
+
+    reader->sidx_loaded = true;
+    reader->sidx_stat_size = st.st_size;
+    reader->sidx_stat_mtime = st.st_mtime;
+    reader->sidx_stat_ino = st.st_ino;
+    return true;
+}
+
+static bool refresh_time_index(PTDBReader *reader)
+{
+    char idx_path[1024];
+    if (!reader->filepath ||
+        snprintf(idx_path, sizeof(idx_path), "%s.idx", reader->filepath) >= (int)sizeof(idx_path))
+    {
+        return false;
+    }
+
+    struct stat st;
+    if (stat(idx_path, &st) != 0)
+    {
+        free(reader->idx_entries);
+        reader->idx_entries = NULL;
+        reader->idx_count = 0;
+        reader->idx_loaded = false;
+        return false;
+    }
+
+    if (reader->idx_loaded &&
+        st.st_size == reader->idx_stat_size &&
+        st.st_mtime == reader->idx_stat_mtime &&
+        st.st_ino == reader->idx_stat_ino)
+    {
+        return true;
+    }
+
+    free(reader->idx_entries);
+    reader->idx_entries = NULL;
+    reader->idx_count = 0;
+    reader->idx_loaded = false;
+
+    if (index_load(reader->filepath, &reader->idx_entries, &reader->idx_count) != 0) return false;
+
+    reader->idx_loaded = true;
+    reader->idx_stat_size = st.st_size;
+    reader->idx_stat_mtime = st.st_mtime;
+    reader->idx_stat_ino = st.st_ino;
+    return true;
 }
 
 static bool read_chunk_meta(int fd, uint8_t dim, uint8_t *hdr_buf, size_t hdr_size, ChunkMeta *m)
@@ -346,16 +453,6 @@ static bool chunk_overlaps_query(const ChunkMeta *m, const QueryFilter *q)
     return time_ok && xy_ok && z_ok;
 }
 
-static bool ensure_payload_buffer(uint8_t **buf, size_t *cap, uint32_t needed)
-{
-    if (needed <= *cap) return true;
-    uint8_t *new_buf = (uint8_t *)realloc(*buf, needed);
-    if (!new_buf) return false;
-    *buf = new_buf;
-    *cap = needed;
-    return true;
-}
-
 static uint64_t emit_matching_points(const uint8_t *payload, uint16_t count, const QueryFilter *q)
 {
     uint64_t matched = 0;
@@ -395,88 +492,132 @@ static uint64_t emit_matching_points(const uint8_t *payload, uint16_t count, con
     return matched;
 }
 
-static uint64_t query_range_common(const char *filepath, const QueryFilter *q)
+static bool process_chunk_payload(PTDBReader *reader, const QueryFilter *q,
+                                  const uint8_t *hdr_buf, const ChunkMeta *m,
+                                  uint64_t *matched_points)
 {
-    uint8_t comp_mode = PTDB_COMPRESS_NONE;
-    int fd = open_query_file(filepath, q->dim, &comp_mode);
-    if (fd == -1) return 0;
-
-    IndexEntry *idx_entries = NULL;
-    size_t idx_count = 0;
-    if (index_load(filepath, &idx_entries, &idx_count) == 0)
+    uint32_t decoded_bytes = (uint32_t)m->count * (uint32_t)reader->point_stride;
+    if (!ensure_reader_buffer(&reader->points_buffer, &reader->points_buffer_capacity, decoded_bytes))
     {
-        uint64_t start_off = index_find_offset(idx_entries, idx_count, q->min_time);
-        free(idx_entries);
-        if (start_off == UINT64_MAX)
-        {
-            close(fd);
-            return 0;
-        }
-        lseek(fd, (off_t)start_off, SEEK_SET);
+        return false;
     }
 
-    const size_t hdr_size = (q->dim == 2) ? CHUNK_HEADER_2D_SIZE : CHUNK_HEADER_3D_SIZE;
-    const size_t point_size = (q->dim == 2) ? sizeof(Point2D) : sizeof(Point3D);
+    if (reader->compression_mode == PTDB_COMPRESS_NONE)
+    {
+        if (m->payload_size != decoded_bytes) return false;
+        if (read(reader->fd, reader->points_buffer, m->payload_size) != (ssize_t)m->payload_size) return false;
+
+        uint32_t crc = crc32_update(PTDB_CRC32_INIT, hdr_buf, reader->chunk_header_size - 4);
+        crc = crc32_update(crc, reader->points_buffer, m->payload_size);
+        if ((crc ^ PTDB_CRC32_FINAL_XOR) != m->checksum) return false;
+    }
+    else
+    {
+        uint32_t coord_bytes = (q->dim == 2) ? 8U : 12U;
+        if (m->count == 0 || m->payload_size < 4U + ((uint32_t)m->count * coord_bytes) ||
+            m->payload_size > codec_max_compressed_size(q->dim, m->count)) return false;
+
+        void *comp_void = reader->comp_buffer;
+        if (!ensure_reader_buffer(&comp_void, &reader->comp_buffer_capacity, m->payload_size)) return false;
+        reader->comp_buffer = (uint8_t *)comp_void;
+
+        if (read(reader->fd, reader->comp_buffer, m->payload_size) != (ssize_t)m->payload_size) return false;
+
+        uint32_t crc = crc32_update(PTDB_CRC32_INIT, hdr_buf, reader->chunk_header_size - 4);
+        crc = crc32_update(crc, reader->comp_buffer, m->payload_size);
+        if ((crc ^ PTDB_CRC32_FINAL_XOR) != m->checksum) return false;
+
+        if (codec_decompress_chunk(q->dim, m->count, m->start_time,
+                                   reader->comp_buffer, m->payload_size,
+                                   (uint8_t *)reader->points_buffer, reader->point_stride) != 0)
+        {
+            return false;
+        }
+    }
+
+    *matched_points += emit_matching_points((const uint8_t *)reader->points_buffer, m->count, q);
+    return true;
+}
+
+static uint64_t query_range_common(PTDBReader *reader, const QueryFilter *q)
+{
+    if (!reader || reader->fd == -1 || reader->dim != q->dim) return 0;
 
     uint8_t hdr_buf[64];
-    uint8_t *payload_buf = NULL;
-    size_t payload_cap = 0;
-    uint8_t *comp_buf = NULL;
-    size_t comp_cap = 0;
     uint64_t matched_points = 0;
-
     ChunkMeta m;
-    while (read_chunk_meta(fd, q->dim, hdr_buf, hdr_size, &m))
+
+    if (refresh_spatial_index(reader))
+    {
+        SpatialBox box = {
+            .dim = q->dim,
+            .min_x = q->min_x, .max_x = q->max_x,
+            .min_y = q->min_y, .max_y = q->max_y,
+            .min_z = q->min_z, .max_z = q->max_z
+        };
+        uint64_t *offsets = NULL;
+        size_t offset_count = spatial_index_query(&reader->sidx, &box, &offsets);
+        off_t tail_start = (off_t)reader->sidx.header.indexed_db_end;
+
+        for (size_t i = 0; i < offset_count; i++)
+        {
+            if (lseek(reader->fd, (off_t)offsets[i], SEEK_SET) == -1) break;
+            if (!read_chunk_meta(reader->fd, q->dim, hdr_buf, reader->chunk_header_size, &m)) break;
+            if (m.start_time > q->max_time) break;
+            if (m.end_time < q->min_time) continue;
+
+            if (!process_chunk_payload(reader, q, hdr_buf, &m, &matched_points)) break;
+        }
+        free(offsets);
+
+        off_t file_end = lseek(reader->fd, 0, SEEK_END);
+        if (file_end > tail_start && lseek(reader->fd, tail_start, SEEK_SET) != -1)
+        {
+            while (read_chunk_meta(reader->fd, q->dim, hdr_buf, reader->chunk_header_size, &m))
+            {
+                if (m.start_time > q->max_time) break;
+                if (!chunk_overlaps_query(&m, q))
+                {
+                    lseek(reader->fd, m.payload_size, SEEK_CUR);
+                    continue;
+                }
+                if (!process_chunk_payload(reader, q, hdr_buf, &m, &matched_points)) break;
+            }
+        }
+
+        return matched_points;
+    }
+
+    if (refresh_time_index(reader))
+    {
+        uint64_t start_off = index_find_offset(reader->idx_entries, reader->idx_count, q->min_time);
+        if (start_off == UINT64_MAX) return 0;
+        if (lseek(reader->fd, (off_t)start_off, SEEK_SET) == -1) return 0;
+    }
+    else
+    {
+        if (lseek(reader->fd, (off_t)FILE_HEADER_SIZE, SEEK_SET) == -1) return 0;
+    }
+
+    while (read_chunk_meta(reader->fd, q->dim, hdr_buf, reader->chunk_header_size, &m))
     {
         if (m.start_time > q->max_time) break;
 
         if (!chunk_overlaps_query(&m, q))
         {
-            lseek(fd, m.payload_size, SEEK_CUR);
+            lseek(reader->fd, m.payload_size, SEEK_CUR);
             continue;
         }
 
-        uint32_t decoded_bytes = (uint32_t)m.count * (uint32_t)point_size;
-        if (!ensure_payload_buffer(&payload_buf, &payload_cap, decoded_bytes)) break;
-
-        if (comp_mode == PTDB_COMPRESS_NONE)
-        {
-            if (m.payload_size != decoded_bytes) break;
-            if (read(fd, payload_buf, m.payload_size) != (ssize_t)m.payload_size) break;
-
-            uint32_t crc = crc32_update(PTDB_CRC32_INIT, hdr_buf, hdr_size - 4);
-            crc = crc32_update(crc, payload_buf, m.payload_size);
-            if ((crc ^ PTDB_CRC32_FINAL_XOR) != m.checksum) break;
-        }
-        else
-        {
-            uint32_t coord_bytes = (q->dim == 2) ? 8U : 12U;
-            if (m.count == 0 || m.payload_size < 4U + ((uint32_t)m.count * coord_bytes) ||
-                m.payload_size > codec_max_compressed_size(q->dim, m.count)) break;
-            if (!ensure_payload_buffer(&comp_buf, &comp_cap, m.payload_size)) break;
-            if (read(fd, comp_buf, m.payload_size) != (ssize_t)m.payload_size) break;
-
-            uint32_t crc = crc32_update(PTDB_CRC32_INIT, hdr_buf, hdr_size - 4);
-            crc = crc32_update(crc, comp_buf, m.payload_size);
-            if ((crc ^ PTDB_CRC32_FINAL_XOR) != m.checksum) break;
-
-            if (codec_decompress_chunk(q->dim, m.count, m.start_time,
-                                       comp_buf, m.payload_size,
-                                       payload_buf, point_size) != 0) break;
-        }
-
-        matched_points += emit_matching_points(payload_buf, m.count, q);
+        if (!process_chunk_payload(reader, q, hdr_buf, &m, &matched_points)) break;
     }
 
-    free(comp_buf);
-    free(payload_buf);
-    close(fd);
     return matched_points;
 }
 
-uint64_t ptdb_query_range_2d(const char *filepath, const PTDBQueryRange2D *range, ptdb_point_2d_callback callback, void *user_data)
+uint64_t ptdb_query_range_2d(PTDBReader *reader, const PTDBQueryRange2D *range, ptdb_point_2d_callback callback, void *user_data)
 {
-    if (!filepath || !range || !callback) return 0;
+    if (!reader || !range || !callback) return 0;
 
     QueryFilter q = {
         .dim = 2,
@@ -485,12 +626,12 @@ uint64_t ptdb_query_range_2d(const char *filepath, const PTDBQueryRange2D *range
         .min_y = range->min_y, .max_y = range->max_y,
         .cb2 = callback, .user_data = user_data
     };
-    return query_range_common(filepath, &q);
+    return query_range_common(reader, &q);
 }
 
-uint64_t ptdb_query_range_3d(const char *filepath, const PTDBQueryRange3D *range, ptdb_point_3d_callback callback, void *user_data)
+uint64_t ptdb_query_range_3d(PTDBReader *reader, const PTDBQueryRange3D *range, ptdb_point_3d_callback callback, void *user_data)
 {
-    if (!filepath || !range || !callback) return 0;
+    if (!reader || !range || !callback) return 0;
 
     QueryFilter q = {
         .dim = 3,
@@ -500,5 +641,5 @@ uint64_t ptdb_query_range_3d(const char *filepath, const PTDBQueryRange3D *range
         .min_z = range->min_z, .max_z = range->max_z,
         .cb3 = callback, .user_data = user_data
     };
-    return query_range_common(filepath, &q);
+    return query_range_common(reader, &q);
 }

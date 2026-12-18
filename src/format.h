@@ -12,6 +12,12 @@
 #define INDEX_HEADER_SIZE  8
 #define INDEX_ENTRY_SIZE   24
 
+#define PTDB_SIDX_MAGIC              0x58534450U /* "PDSX" in little-endian */
+#define PTDB_SIDX_VERSION            1
+#define PTDB_SIDX_DEFAULT_MAX_CHILDREN 8
+#define SPATIAL_INDEX_HEADER_SIZE     24
+#define SPATIAL_NODE_SIZE             40
+
 typedef struct {
     uint32_t magic;
     uint16_t version;
@@ -23,6 +29,24 @@ typedef struct {
     int64_t  end_time;
     uint64_t chunk_offset;
 } IndexEntry;
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t max_children;
+    uint64_t indexed_db_end;
+    uint32_t node_count;
+    uint32_t leaf_count;
+} SpatialIndexHeader;
+
+typedef struct {
+    float    min_x, max_x;
+    float    min_y, max_y;
+    float    min_z, max_z;
+    uint64_t ref;
+    uint32_t child_count;
+    uint32_t flags;
+} SpatialNode;
 
 uint32_t crc32_update(uint32_t crc, const void *data, size_t length);
 
@@ -197,6 +221,52 @@ static inline void deserialize_index_entry(IndexEntry *e, const uint8_t *src)
     e->start_time   = (int64_t)get_le64(src + 0);
     e->end_time     = (int64_t)get_le64(src + 8);
     e->chunk_offset = get_le64(src + 16);
+}
+
+static inline void serialize_spatial_index_header(uint8_t *dst, const SpatialIndexHeader *h)
+{
+    put_le32(dst + 0,  h->magic);
+    put_le16(dst + 4,  h->version);
+    put_le16(dst + 6,  h->max_children);
+    put_le64(dst + 8,  h->indexed_db_end);
+    put_le32(dst + 16, h->node_count);
+    put_le32(dst + 20, h->leaf_count);
+}
+
+static inline void deserialize_spatial_index_header(SpatialIndexHeader *h, const uint8_t *src)
+{
+    h->magic          = get_le32(src + 0);
+    h->version        = get_le16(src + 4);
+    h->max_children   = get_le16(src + 6);
+    h->indexed_db_end = get_le64(src + 8);
+    h->node_count     = get_le32(src + 16);
+    h->leaf_count     = get_le32(src + 20);
+}
+
+static inline void serialize_spatial_node(uint8_t *dst, const SpatialNode *n)
+{
+    put_le_float(dst + 0,  n->min_x);
+    put_le_float(dst + 4,  n->max_x);
+    put_le_float(dst + 8,  n->min_y);
+    put_le_float(dst + 12, n->max_y);
+    put_le_float(dst + 16, n->min_z);
+    put_le_float(dst + 20, n->max_z);
+    put_le64(dst + 24,     n->ref);
+    put_le32(dst + 32,     n->child_count);
+    put_le32(dst + 36,     n->flags);
+}
+
+static inline void deserialize_spatial_node(SpatialNode *n, const uint8_t *src)
+{
+    n->min_x       = get_le_float(src + 0);
+    n->max_x       = get_le_float(src + 4);
+    n->min_y       = get_le_float(src + 8);
+    n->max_y       = get_le_float(src + 12);
+    n->min_z       = get_le_float(src + 16);
+    n->max_z       = get_le_float(src + 20);
+    n->ref         = get_le64(src + 24);
+    n->child_count = get_le32(src + 32);
+    n->flags       = get_le32(src + 36);
 }
 
 #endif
