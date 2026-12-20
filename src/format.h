@@ -18,6 +18,14 @@
 #define SPATIAL_INDEX_HEADER_SIZE     24
 #define SPATIAL_NODE_SIZE             40
 
+/* Directory-backed store MANIFEST constants and segment state bit flags. */
+#define PTDB_MANIFEST_MAGIC   0x4E4D5450U /* "PTMN" in little-endian */
+#define PTDB_MANIFEST_VERSION 1
+#define MANIFEST_HEADER_SIZE  16
+#define FILE_ENTRY_SIZE    32
+#define PTDB_FILE_ACTIVE       0x01U       /* Segment is currently accepting appends */
+#define PTDB_FILE_COMPACTED    0x02U       /* Closed segment was already compacted */
+
 typedef struct {
     uint32_t magic;
     uint16_t version;
@@ -47,6 +55,25 @@ typedef struct {
     uint32_t child_count;
     uint32_t flags;
 } SpatialNode;
+
+/* 16-byte header at the start of db_dir/MANIFEST tracking store schema and segment count. */
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint8_t  dim;
+    uint8_t  compression_mode;
+    uint32_t next_file_id;
+    uint32_t file_count;
+} ManifestHeader;
+
+/* 32-byte per-segment summary so queries and TTL sweeps can skip files without opening them. */
+typedef struct {
+    uint32_t file_id;
+    uint32_t flags;
+    int64_t  min_time;
+    int64_t  max_time;
+    uint64_t point_count;
+} FileEntry;
 
 uint32_t crc32_update(uint32_t crc, const void *data, size_t length);
 
@@ -267,6 +294,44 @@ static inline void deserialize_spatial_node(SpatialNode *n, const uint8_t *src)
     n->ref         = get_le64(src + 24);
     n->child_count = get_le32(src + 32);
     n->flags       = get_le32(src + 36);
+}
+
+static inline void serialize_manifest_header(uint8_t *dst, const ManifestHeader *h)
+{
+    put_le32(dst + 0,  h->magic);
+    put_le16(dst + 4,  h->version);
+    dst[6] = h->dim;
+    dst[7] = h->compression_mode;
+    put_le32(dst + 8,  h->next_file_id);
+    put_le32(dst + 12, h->file_count);
+}
+
+static inline void deserialize_manifest_header(ManifestHeader *h, const uint8_t *src)
+{
+    h->magic            = get_le32(src + 0);
+    h->version          = get_le16(src + 4);
+    h->dim              = src[6];
+    h->compression_mode = src[7];
+    h->next_file_id  = get_le32(src + 8);
+    h->file_count    = get_le32(src + 12);
+}
+
+static inline void serialize_file_entry(uint8_t *dst, const FileEntry *e)
+{
+    put_le32(dst + 0,  e->file_id);
+    put_le32(dst + 4,  e->flags);
+    put_le64(dst + 8,  (uint64_t)e->min_time);
+    put_le64(dst + 16, (uint64_t)e->max_time);
+    put_le64(dst + 24, e->point_count);
+}
+
+static inline void deserialize_file_entry(FileEntry *e, const uint8_t *src)
+{
+    e->file_id  = get_le32(src + 0);
+    e->flags       = get_le32(src + 4);
+    e->min_time    = (int64_t)get_le64(src + 8);
+    e->max_time    = (int64_t)get_le64(src + 16);
+    e->point_count = get_le64(src + 24);
 }
 
 #endif

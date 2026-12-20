@@ -9,8 +9,8 @@ BUILD_DIR = build
 
 TARGET = $(BUILD_DIR)/potdb
 LIB_TARGET = $(BUILD_DIR)/libptdb.a
-ENGINE_SRCS = $(SRC_DIR)/crc32.c $(SRC_DIR)/index.c $(SRC_DIR)/spatial_index.c $(SRC_DIR)/codec.c $(SRC_DIR)/writer.c $(SRC_DIR)/reader.c
-ENGINE_OBJS = $(BUILD_DIR)/crc32.o $(BUILD_DIR)/index.o $(BUILD_DIR)/spatial_index.o $(BUILD_DIR)/codec.o $(BUILD_DIR)/writer.o $(BUILD_DIR)/reader.o
+ENGINE_SRCS = $(SRC_DIR)/crc32.c $(SRC_DIR)/index.c $(SRC_DIR)/spatial_index.c $(SRC_DIR)/codec.c $(SRC_DIR)/writer.c $(SRC_DIR)/reader.c $(SRC_DIR)/compact.c $(SRC_DIR)/lifecycle.c
+ENGINE_OBJS = $(BUILD_DIR)/crc32.o $(BUILD_DIR)/index.o $(BUILD_DIR)/spatial_index.o $(BUILD_DIR)/codec.o $(BUILD_DIR)/writer.o $(BUILD_DIR)/reader.o $(BUILD_DIR)/compact.o $(BUILD_DIR)/lifecycle.o
 
 TEST_UNIT_BIN = $(BUILD_DIR)/test_unit
 TEST_EDGE_BIN = $(BUILD_DIR)/test_edge

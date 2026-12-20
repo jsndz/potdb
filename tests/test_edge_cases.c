@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #define EDGE_DB_2D "edge_test_2d.db"
@@ -726,6 +727,129 @@ static void test_spatial_index(void)
     printf("  -> PASSED\n");
 }
 
+static void test_lifecycle_management(void)
+{
+    printf("[Edge Test 10] Lifecycle Management (Compaction, Rotation & TTL)...\n");
+    const char *cmp_db = "edge_test_compact.db";
+    const char *cmp_idx = "edge_test_compact.db.idx";
+    const char *cmp_sidx = "edge_test_compact.db.sidx";
+    unlink(cmp_db); unlink(cmp_idx); unlink(cmp_sidx);
+
+    assert(ptdb_init_ex(cmp_db, 2, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_DOD) == 0);
+    PTDBConfig cfg_frag = {
+        .max_points = 500,
+        .max_time_window_ms = 10,
+        .sync_mode = PTDB_SYNC_NONE,
+        .enable_spatial_index = true
+    };
+    PTDB *db = ptdb_open(cmp_db, &cfg_frag);
+    assert(db != NULL);
+    for (int i = 0; i < 500; i++)
+    {
+        assert(ptdb_insert_2d(db, (int64_t)i * 100, (float)i, (float)i * 0.5f) == 0);
+    }
+    assert(ptdb_close(db) == 0);
+
+    struct stat st_before;
+    assert(stat(cmp_db, &st_before) == 0);
+
+    assert(ptdb_compact(cmp_db, NULL) == 0);
+
+    struct stat st_after;
+    assert(stat(cmp_db, &st_after) == 0);
+    assert(st_after.st_size < st_before.st_size / 3);
+    assert(access(cmp_sidx, F_OK) == 0);
+
+    PTDBReader *r_cmp = ptdb_reader_open(cmp_db);
+    assert(r_cmp != NULL);
+    void *pts = NULL;
+    uint32_t cnt = 0;
+    uint32_t chunks = 0;
+    uint32_t total_pts = 0;
+    while (ptdb_reader_next_chunk(r_cmp, NULL, &pts, &cnt) == 1)
+    {
+        chunks++;
+        for (uint32_t j = 0; j < cnt; j++)
+        {
+            Point2D p;
+            ptdb_get_point_2d(pts, j, &p);
+            assert(p.timestamp == (int64_t)total_pts * 100);
+            assert(p.x == (float)total_pts);
+            assert(p.y == (float)total_pts * 0.5f);
+            total_pts++;
+        }
+    }
+    assert(chunks == 1 && total_pts == 500);
+    ptdb_reader_close(r_cmp);
+
+    unlink(cmp_db); unlink(cmp_idx); unlink(cmp_sidx);
+
+    const char *store_dir = "edge_test_store_dir";
+    char path_buf[256];
+    for (int s = 1; s <= 5; s++)
+    {
+        snprintf(path_buf, sizeof(path_buf), "%s/data_%06d.db", store_dir, s); unlink(path_buf);
+        snprintf(path_buf, sizeof(path_buf), "%s/data_%06d.db.idx", store_dir, s); unlink(path_buf);
+        snprintf(path_buf, sizeof(path_buf), "%s/data_%06d.db.sidx", store_dir, s); unlink(path_buf);
+    }
+    snprintf(path_buf, sizeof(path_buf), "%s/MANIFEST", store_dir); unlink(path_buf);
+    rmdir(store_dir);
+
+    assert(ptdb_store_init(store_dir, 2, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_DOD) == 0);
+    PTDBConfig wcfg = {
+        .max_points = 50,
+        .max_time_window_ms = 10,
+        .sync_mode = PTDB_SYNC_NONE,
+        .enable_spatial_index = true
+    };
+    PTDBLifecycleConfig lcfg = {
+        .max_file_bytes = 0,
+        .max_file_duration_ms = 5000,
+        .retention_ms = 12000,
+        .compact_fill_threshold = 0.25f,
+        .auto_compact_on_rotate = true
+    };
+
+    PTDBStore *store = ptdb_store_open(store_dir, &wcfg, &lcfg);
+    assert(store != NULL);
+
+    for (int i = 0; i < 50; i++)
+        assert(ptdb_store_insert_2d(store, (int64_t)i * 100, (float)i, (float)i) == 0);
+    for (int i = 0; i < 50; i++)
+        assert(ptdb_store_insert_2d(store, 5000 + (int64_t)i * 100, (float)i, (float)i) == 0);
+    for (int i = 0; i < 50; i++)
+        assert(ptdb_store_insert_2d(store, 20000 + (int64_t)i * 100, (float)i, (float)i) == 0);
+
+    assert(ptdb_store_close(store) == 0);
+
+    snprintf(path_buf, sizeof(path_buf), "%s/data_000001.db", store_dir);
+    assert(access(path_buf, F_OK) == -1);
+    snprintf(path_buf, sizeof(path_buf), "%s/data_000002.db", store_dir);
+    assert(access(path_buf, F_OK) == 0);
+    snprintf(path_buf, sizeof(path_buf), "%s/data_000003.db", store_dir);
+    assert(access(path_buf, F_OK) == 0);
+
+    PTDBQueryRange2D q_all = {
+        .min_time = 0, .max_time = INT64_MAX,
+        .min_x = -1e6f, .max_x = 1e6f,
+        .min_y = -1e6f, .max_y = 1e6f
+    };
+    uint64_t store_cnt = 0;
+    assert(ptdb_store_query_range_2d(store_dir, &q_all, edge_count_2d, &store_cnt) == 100);
+    assert(store_cnt == 100);
+
+    for (int s = 1; s <= 3; s++)
+    {
+        snprintf(path_buf, sizeof(path_buf), "%s/data_%06d.db", store_dir, s); unlink(path_buf);
+        snprintf(path_buf, sizeof(path_buf), "%s/data_%06d.db.idx", store_dir, s); unlink(path_buf);
+        snprintf(path_buf, sizeof(path_buf), "%s/data_%06d.db.sidx", store_dir, s); unlink(path_buf);
+    }
+    snprintf(path_buf, sizeof(path_buf), "%s/MANIFEST", store_dir); unlink(path_buf);
+    rmdir(store_dir);
+
+    printf("  -> PASSED\n");
+}
+
 int main(void)
 {
     printf("==================================================\n");
@@ -741,6 +865,7 @@ int main(void)
     test_sidecar_time_index();
     test_dod_compression();
     test_spatial_index();
+    test_lifecycle_management();
 
     printf("==================================================\n");
     printf("       ALL EDGE-CASE TESTS PASSED SUCCESSFULLY!   \n");

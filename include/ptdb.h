@@ -144,6 +144,35 @@ uint64_t ptdb_query_range_3d(PTDBReader *reader, const PTDBQueryRange3D *range, 
 
 int ptdb_build_spatial_index(const char *filepath);
 
+/*
+ * Rewrites a closed .db file so fragmented tiny chunks are merged into full-sized chunks.
+ * Preserves schema/compression, rebuilds .idx (and .sidx if present or enabled), and swaps atomically.
+ */
+int ptdb_compact(const char *filepath, const PTDBConfig *config);
+
+/* Optional knobs for directory-backed segment rotation, compaction, and TTL retention (0 = disabled). */
+typedef struct {
+    uint64_t max_file_bytes;       /* Rotate when active segment .db file reaches this size in bytes */
+    int64_t  max_file_duration_ms; /* Rotate when (timestamp - segment.min_time) reaches this duration */
+    int64_t  retention_ms;            /* Drop closed segments whose max_time is older than (ref_time - retention_ms) */
+    float    compact_fill_threshold;  /* Auto-compact when avg chunk fill < threshold (default 0.25) */
+    bool     auto_compact_on_rotate;  /* If true, run ptdb_compact() on newly closed sparse segments */
+} PTDBLifecycleConfig;
+
+/* Opaque handle for a directory-backed multi-segment store (data_NNNNNN.db + MANIFEST). */
+typedef struct ptdb_store PTDBStore;
+
+int ptdb_store_init(const char *dir_path, uint8_t dim, uint8_t time_unit, uint8_t compression_mode);
+PTDBStore *ptdb_store_open(const char *dir_path, const PTDBConfig *writer_cfg, const PTDBLifecycleConfig *lc_cfg);
+int ptdb_store_insert_2d(PTDBStore *store, int64_t timestamp, float x, float y);
+int ptdb_store_insert_3d(PTDBStore *store, int64_t timestamp, float x, float y, float z);
+/* Unlinks expired closed segments (never deletes the active segment) and updates MANIFEST. */
+int ptdb_store_enforce_retention(PTDBStore *store, int64_t reference_time);
+int ptdb_store_close(PTDBStore *store);
+/* Prunes segments by [min_time, max_time] from MANIFEST, then queries matching segments via PTDBReader. */
+uint64_t ptdb_store_query_range_2d(const char *dir_path, const PTDBQueryRange2D *range, ptdb_point_2d_callback callback, void *user_data);
+uint64_t ptdb_store_query_range_3d(const char *dir_path, const PTDBQueryRange3D *range, ptdb_point_3d_callback callback, void *user_data);
+
 #ifdef __cplusplus
 }
 #endif

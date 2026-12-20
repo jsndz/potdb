@@ -125,6 +125,18 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+    /* Rewrites a closed database file to merge fragmented tiny chunks into full-sized chunks. */
+    if (argc >= 3 && strcmp(argv[2], "compact") == 0)
+    {
+        if (ptdb_compact(db_filename, NULL) != PTDB_OK)
+        {
+            fprintf(stderr, "Compaction failed for '%s'.\n", db_filename);
+            return 1;
+        }
+        printf("Compacted '%s' successfully.\n", db_filename);
+        return 0;
+    }
+
     if (argc >= 3 && strcmp(argv[2], "query") == 0)
     {
         PTDBReader *reader = ptdb_reader_open(db_filename);
