@@ -592,6 +592,37 @@ static void test_dod_compression(void)
     assert(p3.timestamp == 2000 + 490 && p3.x == 49.0f && p3.y == 98.0f && p3.z == 147.0f);
     ptdb_reader_close(r3);
 
+    // Verify Gorilla float XOR shrinks stationary/repeated 2D coordinates dramatically (< 1/10 of raw)
+    const char *xor_db = "edge_test_xor2d.db";
+    unlink(xor_db); unlink("edge_test_xor2d.db.idx");
+    assert(ptdb_init_ex(xor_db, 2, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_DOD) == 0);
+    PTDB *db_x = ptdb_open(xor_db, &cfg);
+    assert(db_x != NULL);
+    for (int i = 0; i < 500; i++)
+    {
+        assert(ptdb_insert_2d(db_x, 5000 + (int64_t)i * 10, 37.7749f, -122.4194f) == 0);
+    }
+    assert(ptdb_close(db_x) == 0);
+
+    int fd_x = open(xor_db, O_RDONLY);
+    off_t sz_x = lseek(fd_x, 0, SEEK_END);
+    close(fd_x);
+    assert(sz_x < 500);
+
+    PTDBReader *rx = ptdb_reader_open(xor_db);
+    assert(rx != NULL);
+    assert(ptdb_reader_next_chunk(rx, &ch, &pts, &cnt) == 1);
+    assert(cnt == 500);
+    for (uint32_t j = 0; j < cnt; j++)
+    {
+        Point2D px;
+        ptdb_get_point_2d(pts, j, &px);
+        assert(px.timestamp == 5000 + (int64_t)j * 10);
+        assert(px.x == 37.7749f && px.y == -122.4194f);
+    }
+    ptdb_reader_close(rx);
+
+    unlink(xor_db);  unlink("edge_test_xor2d.db.idx");
     unlink(comp_db); unlink("edge_test_comp2d.db.idx");
     unlink(raw_db);  unlink("edge_test_raw2d.db.idx");
     unlink(comp_db3); unlink("edge_test_comp3d.db.idx");

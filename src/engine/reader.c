@@ -212,8 +212,7 @@ int ptdb_reader_next_chunk(PTDBReader *reader, void *header_out, void **points_o
     }
     else
     {
-        uint32_t coord_bytes = (reader->dim == 2) ? 8U : 12U;
-        if (count == 0 || payload_size < 4U + ((uint32_t)count * coord_bytes) ||
+        if (count == 0 || payload_size < codec_min_compressed_size(reader->dim) ||
             payload_size > codec_max_compressed_size(reader->dim, count))
         {
             log_errf("Invalid compressed chunk payload size %u", payload_size);
@@ -538,8 +537,7 @@ static bool process_chunk_payload(PTDBReader *reader, const QueryFilter *q,
     }
     else
     {
-        uint32_t coord_bytes = (q->dim == 2) ? 8U : 12U;
-        if (m->count == 0 || m->payload_size < 4U + ((uint32_t)m->count * coord_bytes) ||
+        if (m->count == 0 || m->payload_size < codec_min_compressed_size(q->dim) ||
             m->payload_size > codec_max_compressed_size(q->dim, m->count)) return false;
 
         void *comp_void = reader->comp_buffer;

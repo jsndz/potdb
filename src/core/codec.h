@@ -1,14 +1,9 @@
-/*
- * codec.h — Chunk payload compression & decompression API (Gorilla DoD).
- *
- * Compresses monotonic int64_t timestamps using Gorilla Delta-of-Delta bit-packing
- * while keeping coordinates contiguous and byte-aligned.
- */
 #ifndef PTDB_CODEC_H
 #define PTDB_CODEC_H
 
 #include "ptdb.h"
 
+size_t codec_min_compressed_size(uint8_t dim);
 size_t codec_max_compressed_size(uint8_t dim, uint16_t count);
 
 size_t codec_compress_chunk(uint8_t dim, uint16_t count,

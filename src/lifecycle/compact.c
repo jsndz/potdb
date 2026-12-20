@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <unistd.h>
 
-/* Reads and validates the 16-byte FileHeader so compaction preserves dim, time_unit, and compression mode. */
 static int read_db_file_header(const char *filepath, FileHeader *out)
 {
     int fd = open(filepath, O_RDONLY);
@@ -31,15 +30,6 @@ static void cleanup_temp_files(const char *tmp_db, const char *tmp_idx, const ch
     unlink(tmp_sidx);
 }
 
-/*
- * Standalone compaction:
- *   1. Read the source FileHeader and check whether a .sidx spatial index already exists.
- *   2. Initialize a temporary database (<filepath>.compact.tmp) with the same schema/compression.
- *   3. Set max_time_window_ms = UINT32_MAX so old sparse points pack into full max_points chunks
- *      instead of being re-flushed early by the time window.
- *   4. Stream every point from PTDBReader into the temp writer (rebuilding .idx and optional .sidx).
- *   5. Atomically rename() the temp files over the original files so crashes never corrupt data.
- */
 int ptdb_compact(const char *filepath, const PTDBConfig *config)
 {
     if (!filepath) return PTDB_ERR_IO;
@@ -64,7 +54,6 @@ int ptdb_compact(const char *filepath, const PTDBConfig *config)
 
     cleanup_temp_files(tmp_db, tmp_idx, tmp_sidx);
 
-    /* Remember if .sidx existed so compaction doesn't accidentally drop an existing spatial index. */
     bool had_sidx = (access(sidx_path, F_OK) == 0);
     uint8_t comp_mode = (uint8_t)(fh.reserved & 0xFFU);
     if (ptdb_init_ex(tmp_db, fh.dim, fh.time_unit, comp_mode) != PTDB_OK)
@@ -76,10 +65,7 @@ int ptdb_compact(const char *filepath, const PTDBConfig *config)
     PTDBConfig wcfg = {0};
     if (config) wcfg = *config;
     if (wcfg.max_points == 0) wcfg.max_points = PTDB_DEFAULT_MAX_POINTS;
-    /*
-     * Use the largest possible time window during compaction so points originally flushed
-     * seconds apart are merged together into full max_points chunks.
-     */
+
     wcfg.max_time_window_ms = UINT32_MAX;
     wcfg.enable_spatial_index = had_sidx || (config && config->enable_spatial_index);
 
@@ -135,7 +121,6 @@ int ptdb_compact(const char *filepath, const PTDBConfig *config)
         return PTDB_ERR_IO;
     }
 
-    /* Atomically replace the original .db and .idx files only after the temp writer succeeded. */
     if (rename(tmp_db, filepath) == -1 || rename(tmp_idx, idx_path) == -1)
     {
         log_sys("ptdb_compact: rename");

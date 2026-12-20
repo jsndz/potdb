@@ -125,8 +125,7 @@ static int validate_next_chunk(PTDB *db, off_t *chunk_end_out, int64_t *end_time
     }
     else
     {
-        uint32_t coord_bytes = (db->dim == 2) ? 8U : 12U;
-        if (count == 0 || payload_size < 4U + ((uint32_t)count * coord_bytes) ||
+        if (count == 0 || payload_size < codec_min_compressed_size(db->dim) ||
             payload_size > codec_max_compressed_size(db->dim, count))
         {
             return 0;

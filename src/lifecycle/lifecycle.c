@@ -625,7 +625,6 @@ static bool refresh_store_manifest(PTDBStoreReader *sr)
     sr->man_stat_mtime = st.st_mtime;
     sr->man_stat_ino = st.st_ino;
 
-    /* Drop cached readers for files removed by TTL retention. */
     size_t keep = 0;
     for (size_t i = 0; i < sr->reader_count; i++)
     {
