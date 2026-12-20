@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ptdb.h"
-#include "parse.h"
+#include "core/parse.h"
 
 static void print_database(const char *filepath)
 {

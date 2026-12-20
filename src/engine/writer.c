@@ -1,6 +1,7 @@
 #include "format.h"
 #include "index.h"
 #include "spatial_index.h"
+#include "lifecycle.h"
 #include "codec.h"
 #include "error.h"
 #include <fcntl.h>
@@ -12,6 +13,7 @@
 #include <errno.h>
 
 struct ptdb_writer {
+    PTDBStore *store;
     int fd;
     int idx_fd;
     char *filepath;
@@ -268,7 +270,9 @@ static int apply_sync_policy(PTDB *db)
 
 int ptdb_flush(PTDB *db)
 {
-    if (!db || db->buffered_count == 0) return PTDB_OK;
+    if (!db) return PTDB_OK;
+    if (db->store) return lifecycle_store_flush(db->store);
+    if (db->buffered_count == 0) return PTDB_OK;
 
     off_t chunk_start = lseek(db->fd, 0, SEEK_END);
     if (chunk_start == -1)
@@ -439,6 +443,22 @@ static void init_writer_config(PTDB *db, const PTDBConfig *config)
 
 PTDB *ptdb_open(const char *filepath, const PTDBConfig *config)
 {
+    if (lifecycle_is_store(filepath))
+    {
+        PTDBStore *store = lifecycle_store_open(filepath, config);
+        if (!store) return NULL;
+        PTDB *db = (PTDB *)calloc(1, sizeof(PTDB));
+        if (!db)
+        {
+            lifecycle_store_close(store);
+            return NULL;
+        }
+        db->fd = -1;
+        db->idx_fd = -1;
+        db->store = store;
+        return db;
+    }
+
     PTDB *db = NULL;
     int fd = open(filepath, O_RDWR, S_IWUSR | S_IRUSR);
     if (fd == -1)
@@ -530,12 +550,27 @@ fail:
 
 uint8_t ptdb_get_dim(const PTDB *db)
 {
-    return db ? db->dim : 0;
+    if (!db) return 0;
+    return db->store ? lifecycle_store_get_dim(db->store) : db->dim;
+}
+
+int ptdb_enforce_retention(PTDB *db, int64_t reference_time)
+{
+    if (!db) return PTDB_ERR_IO;
+    if (!db->store) return PTDB_OK;
+    return lifecycle_store_enforce_retention(db->store, reference_time);
 }
 
 int ptdb_close(PTDB *db)
 {
     if (!db) return PTDB_OK;
+    if (db->store)
+    {
+        int rc = lifecycle_store_close(db->store);
+        db->store = NULL;
+        free(db);
+        return rc;
+    }
 
     int ret = PTDB_OK;
     if (db->buffered_count > 0 && ptdb_flush(db) != PTDB_OK) ret = PTDB_ERR_IO;
@@ -631,6 +666,7 @@ static inline void update_mbr_bounds(PTDB *db, uint8_t dim, int64_t timestamp, f
 
 static inline int insert_point_common(PTDB *db, uint8_t expected_dim, int64_t timestamp, float x, float y, float z)
 {
+    if (db && db->store) return lifecycle_store_insert(db->store, expected_dim, timestamp, x, y, z);
     int prep = prepare_insert(db, expected_dim, timestamp);
     if (prep != PTDB_OK) return prep;
 
@@ -692,6 +728,7 @@ int ptdb_insert_point(PTDB *db, const void *point)
 int ptdb_poll(PTDB *db, int64_t current_time)
 {
     if (!db) return PTDB_ERR_IO;
+    if (db->store) return lifecycle_store_poll(db->store, current_time);
     if (db->buffered_count == 0) return PTDB_OK;
 
     if ((current_time - db->first_point_timestamp) >= (int64_t)db->config.max_time_window_ms)

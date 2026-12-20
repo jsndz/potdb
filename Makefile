@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -Iinclude -std=c99 -D_GNU_SOURCE
+CFLAGS = -Wall -Wextra -Iinclude -Isrc/core -Isrc/index -Isrc/engine -Isrc/lifecycle -std=c99 -D_GNU_SOURCE
 
 SRC_DIR = src
 INC_DIR = include
@@ -9,8 +9,14 @@ BUILD_DIR = build
 
 TARGET = $(BUILD_DIR)/potdb
 LIB_TARGET = $(BUILD_DIR)/libptdb.a
-ENGINE_SRCS = $(SRC_DIR)/crc32.c $(SRC_DIR)/index.c $(SRC_DIR)/spatial_index.c $(SRC_DIR)/codec.c $(SRC_DIR)/writer.c $(SRC_DIR)/reader.c $(SRC_DIR)/compact.c $(SRC_DIR)/lifecycle.c
-ENGINE_OBJS = $(BUILD_DIR)/crc32.o $(BUILD_DIR)/index.o $(BUILD_DIR)/spatial_index.o $(BUILD_DIR)/codec.o $(BUILD_DIR)/writer.o $(BUILD_DIR)/reader.o $(BUILD_DIR)/compact.o $(BUILD_DIR)/lifecycle.o
+ENGINE_SRCS = $(SRC_DIR)/core/crc32.c $(SRC_DIR)/core/codec.c \
+              $(SRC_DIR)/index/index.c $(SRC_DIR)/index/spatial_index.c \
+              $(SRC_DIR)/engine/writer.c $(SRC_DIR)/engine/reader.c \
+              $(SRC_DIR)/lifecycle/compact.c $(SRC_DIR)/lifecycle/lifecycle.c
+ENGINE_OBJS = $(BUILD_DIR)/crc32.o $(BUILD_DIR)/codec.o \
+              $(BUILD_DIR)/index.o $(BUILD_DIR)/spatial_index.o \
+              $(BUILD_DIR)/writer.o $(BUILD_DIR)/reader.o \
+              $(BUILD_DIR)/compact.o $(BUILD_DIR)/lifecycle.o
 
 TEST_UNIT_BIN = $(BUILD_DIR)/test_unit
 TEST_EDGE_BIN = $(BUILD_DIR)/test_edge
@@ -22,7 +28,16 @@ all: potdb lib
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
-$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: $(SRC_DIR)/core/%.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(SRC_DIR)/index/%.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(SRC_DIR)/engine/%.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(SRC_DIR)/lifecycle/%.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(LIB_TARGET): $(ENGINE_OBJS)
@@ -75,7 +90,7 @@ wasm: $(WASM_TARGET)
 
 $(WASM_TARGET): $(ENGINE_SRCS)
 	mkdir -p $(WASM_DIR)
-	$(EMCC) -O3 -I$(INC_DIR) $^ \
+	$(EMCC) -O3 -I$(INC_DIR) -I$(SRC_DIR)/core -I$(SRC_DIR)/index -I$(SRC_DIR)/engine -I$(SRC_DIR)/lifecycle $^ \
 		-s WASM=1 \
 		-s FORCE_FILESYSTEM=1 \
 		-s ALLOW_MEMORY_GROWTH=1 \

@@ -1,6 +1,10 @@
 CompileFlags:
   Add:
     - "-Iinclude"
+    - "-Isrc/core"
+    - "-Isrc/index"
+    - "-Isrc/engine"
+    - "-Isrc/lifecycle"
     - "-I."
     - "-std=c99"
     - "-D_GNU_SOURCE"

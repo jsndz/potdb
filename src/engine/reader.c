@@ -2,6 +2,7 @@
 #include "format.h"
 #include "index.h"
 #include "spatial_index.h"
+#include "lifecycle.h"
 #include "codec.h"
 #include "error.h"
 #include <fcntl.h>
@@ -12,6 +13,7 @@
 #include <unistd.h>
 
 struct ptdb_reader {
+    PTDBStoreReader *store_reader;
     int fd;
     char *filepath;
     uint8_t dim;
@@ -40,6 +42,21 @@ struct ptdb_reader {
 
 PTDBReader *ptdb_reader_open(const char *filepath)
 {
+    if (lifecycle_is_store(filepath))
+    {
+        PTDBStoreReader *sr = lifecycle_store_reader_open(filepath);
+        if (!sr) return NULL;
+        PTDBReader *reader = (PTDBReader *)calloc(1, sizeof(PTDBReader));
+        if (!reader)
+        {
+            lifecycle_store_reader_close(sr);
+            return NULL;
+        }
+        reader->fd = -1;
+        reader->store_reader = sr;
+        return reader;
+    }
+
     int fd = open(filepath, O_RDONLY);
     if (fd == -1)
     {
@@ -106,12 +123,13 @@ PTDBReader *ptdb_reader_open(const char *filepath)
 
 uint8_t ptdb_reader_get_dim(const PTDBReader *reader)
 {
-    return reader ? reader->dim : 0;
+    if (!reader) return 0;
+    return reader->store_reader ? lifecycle_store_reader_get_dim(reader->store_reader) : reader->dim;
 }
 
 int ptdb_reader_next_chunk(PTDBReader *reader, void *header_out, void **points_out, uint32_t *count_out)
 {
-    if (!reader) return PTDB_ERR_IO;
+    if (!reader || reader->store_reader) return PTDB_ERR_IO;
 
     uint8_t header_buf[64];
     ssize_t h_read = read(reader->fd, header_buf, reader->chunk_header_size);
@@ -265,6 +283,13 @@ void ptdb_get_point_3d(const void *points, uint32_t index, Point3D *out)
 void ptdb_reader_close(PTDBReader *reader)
 {
     if (!reader) return;
+    if (reader->store_reader)
+    {
+        lifecycle_store_reader_close(reader->store_reader);
+        reader->store_reader = NULL;
+        free(reader);
+        return;
+    }
 
     free(reader->idx_entries);
     reader->idx_entries = NULL;
@@ -618,6 +643,7 @@ static uint64_t query_range_common(PTDBReader *reader, const QueryFilter *q)
 uint64_t ptdb_query_range_2d(PTDBReader *reader, const PTDBQueryRange2D *range, ptdb_point_2d_callback callback, void *user_data)
 {
     if (!reader || !range || !callback) return 0;
+    if (reader->store_reader) return lifecycle_store_query_2d(reader->store_reader, range, callback, user_data);
 
     QueryFilter q = {
         .dim = 2,
@@ -632,6 +658,7 @@ uint64_t ptdb_query_range_2d(PTDBReader *reader, const PTDBQueryRange2D *range, 
 uint64_t ptdb_query_range_3d(PTDBReader *reader, const PTDBQueryRange3D *range, ptdb_point_3d_callback callback, void *user_data)
 {
     if (!reader || !range || !callback) return 0;
+    if (reader->store_reader) return lifecycle_store_query_3d(reader->store_reader, range, callback, user_data);
 
     QueryFilter q = {
         .dim = 3,

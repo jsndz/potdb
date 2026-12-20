@@ -796,13 +796,11 @@ static void test_lifecycle_management(void)
     rmdir(store_dir);
 
     assert(ptdb_store_init(store_dir, 2, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_DOD) == 0);
-    PTDBConfig wcfg = {
+    PTDBConfig scfg = {
         .max_points = 50,
         .max_time_window_ms = 10,
         .sync_mode = PTDB_SYNC_NONE,
-        .enable_spatial_index = true
-    };
-    PTDBLifecycleConfig lcfg = {
+        .enable_spatial_index = true,
         .max_file_bytes = 0,
         .max_file_duration_ms = 5000,
         .retention_ms = 12000,
@@ -810,17 +808,17 @@ static void test_lifecycle_management(void)
         .auto_compact_on_rotate = true
     };
 
-    PTDBStore *store = ptdb_store_open(store_dir, &wcfg, &lcfg);
+    PTDB *store = ptdb_open(store_dir, &scfg);
     assert(store != NULL);
 
     for (int i = 0; i < 50; i++)
-        assert(ptdb_store_insert_2d(store, (int64_t)i * 100, (float)i, (float)i) == 0);
+        assert(ptdb_insert_2d(store, (int64_t)i * 100, (float)i, (float)i) == 0);
     for (int i = 0; i < 50; i++)
-        assert(ptdb_store_insert_2d(store, 5000 + (int64_t)i * 100, (float)i, (float)i) == 0);
+        assert(ptdb_insert_2d(store, 5000 + (int64_t)i * 100, (float)i, (float)i) == 0);
     for (int i = 0; i < 50; i++)
-        assert(ptdb_store_insert_2d(store, 20000 + (int64_t)i * 100, (float)i, (float)i) == 0);
+        assert(ptdb_insert_2d(store, 20000 + (int64_t)i * 100, (float)i, (float)i) == 0);
 
-    assert(ptdb_store_close(store) == 0);
+    assert(ptdb_close(store) == 0);
 
     snprintf(path_buf, sizeof(path_buf), "%s/data_000001.db", store_dir);
     assert(access(path_buf, F_OK) == -1);
@@ -829,14 +827,22 @@ static void test_lifecycle_management(void)
     snprintf(path_buf, sizeof(path_buf), "%s/data_000003.db", store_dir);
     assert(access(path_buf, F_OK) == 0);
 
+    PTDBReader *store_reader = ptdb_reader_open(store_dir);
+    assert(store_reader != NULL);
     PTDBQueryRange2D q_all = {
         .min_time = 0, .max_time = INT64_MAX,
         .min_x = -1e6f, .max_x = 1e6f,
         .min_y = -1e6f, .max_y = 1e6f
     };
     uint64_t store_cnt = 0;
-    assert(ptdb_store_query_range_2d(store_dir, &q_all, edge_count_2d, &store_cnt) == 100);
+    assert(ptdb_query_range_2d(store_reader, &q_all, edge_count_2d, &store_cnt) == 100);
     assert(store_cnt == 100);
+
+    /* Second query on the same stateful store reader reuses cached MANIFEST and file readers. */
+    store_cnt = 0;
+    assert(ptdb_query_range_2d(store_reader, &q_all, edge_count_2d, &store_cnt) == 100);
+    assert(store_cnt == 100);
+    ptdb_reader_close(store_reader);
 
     for (int s = 1; s <= 3; s++)
     {
