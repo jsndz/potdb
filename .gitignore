@@ -6,11 +6,15 @@ x.md
 db
 potdb
 compile_commands.json
-plan.md
+# plan.md
 .cache
 build/
 *.db
+*.idx
+*.sidx
 *.log
+web/potdb.js
+web/potdb.wasm
 project.md
 *.json
 docs

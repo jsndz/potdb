@@ -360,7 +360,7 @@ static void test_report_issue_fixes(void)
     reader = ptdb_reader_open(test_db);
     assert(reader != NULL);
     int res = ptdb_reader_next_chunk(reader, &ch, &pts, &cnt);
-    assert(res == -2); // Checksum mismatch detected on corrupted header!
+    assert(res == PTDB_ERR_CHECKSUM); // Checksum mismatch detected on corrupted header!
     ptdb_reader_close(reader);
 
     unlink(test_db);
@@ -887,6 +887,94 @@ static void test_lifecycle_management(void)
     printf("  -> PASSED\n");
 }
 
+static void test_buffer_query_and_concurrent_tail_scan(void)
+{
+    printf("[Edge Test 11] Buffer Query Helpers, Distinct Errors & Live Writer Tail Scan...\n");
+    assert(PTDB_ERR_CHECKSUM != PTDB_ERR_NON_MONOTONIC);
+
+    const char *db2 = "edge_test_live_buf2d.db";
+    const char *db3 = "edge_test_live_buf3d.db";
+    unlink(db2); unlink("edge_test_live_buf2d.db.idx"); unlink("edge_test_live_buf2d.db.sidx");
+    unlink(db3); unlink("edge_test_live_buf3d.db.idx"); unlink("edge_test_live_buf3d.db.sidx");
+
+    assert(ptdb_init_ex(db2, 2, PTDB_TIME_UNIT_SEC, PTDB_COMPRESS_DOD) == 0);
+    PTDBConfig cfg = {
+        .max_points = 10,
+        .max_time_window_ms = 100000,
+        .sync_mode = PTDB_SYNC_NONE,
+        .enable_spatial_index = true
+    };
+    PTDB *writer = ptdb_open(db2, &cfg);
+    assert(writer != NULL);
+
+    /* Phase A: write 50 points and close to build initial .db.sidx */
+    for (int i = 0; i < 50; i++)
+    {
+        assert(ptdb_insert_2d(writer, 1000 + i, 12.0f + (float)i * 0.01f, 77.0f + (float)i * 0.01f) == 0);
+    }
+    assert(ptdb_close(writer) == 0);
+
+    /* Phase B: reopen writer and flush NEW tail points WITHOUT closing writer yet */
+    writer = ptdb_open(db2, &cfg);
+    assert(writer != NULL);
+    for (int i = 50; i < 75; i++)
+    {
+        assert(ptdb_insert_2d(writer, 1000 + i, 12.0f + (float)i * 0.01f, 77.0f + (float)i * 0.01f) == 0);
+    }
+    assert(ptdb_flush(writer) == 0);
+
+    /* Open reader concurrently while writer still holds lock */
+    PTDBReader *reader = ptdb_reader_open(db2);
+    assert(reader != NULL);
+
+    PTDBQueryRange2D r_all = {
+        .min_time = 0, .max_time = 2000,
+        .min_x = 11.0f, .max_x = 14.0f,
+        .min_y = 76.0f, .max_y = 79.0f
+    };
+    Point2D buf2[100];
+    uint64_t got = ptdb_query_buffer_2d(reader, &r_all, buf2, 100);
+    assert(got == 75);
+    assert(buf2[0].timestamp == 1000);
+    assert(buf2[74].timestamp == 1074);
+
+    /* Test max_points cap safety */
+    Point2D small_buf[10];
+    uint64_t capped = ptdb_query_buffer_2d(reader, &r_all, small_buf, 10);
+    assert(capped == 10);
+
+    ptdb_reader_close(reader);
+    assert(ptdb_close(writer) == 0);
+
+    /* Test 3D buffer query helper */
+    assert(ptdb_init_ex(db3, 3, PTDB_TIME_UNIT_SEC, PTDB_COMPRESS_DOD) == 0);
+    PTDB *w3 = ptdb_open(db3, &cfg);
+    assert(w3 != NULL);
+    for (int i = 0; i < 30; i++)
+    {
+        assert(ptdb_insert_3d(w3, 2000 + i, (float)i, (float)i * 2.0f, 100.0f + (float)i) == 0);
+    }
+    assert(ptdb_close(w3) == 0);
+
+    PTDBReader *r3 = ptdb_reader_open(db3);
+    assert(r3 != NULL);
+    PTDBQueryRange3D q3 = {
+        .min_time = 2010, .max_time = 2019,
+        .min_x = 0.0f, .max_x = 100.0f,
+        .min_y = 0.0f, .max_y = 100.0f,
+        .min_z = 110.0f, .max_z = 119.0f
+    };
+    Point3D buf3[32];
+    uint64_t got3 = ptdb_query_buffer_3d(r3, &q3, buf3, 32);
+    assert(got3 == 10);
+    assert(buf3[0].timestamp == 2010 && buf3[9].timestamp == 2019);
+    ptdb_reader_close(r3);
+
+    unlink(db2); unlink("edge_test_live_buf2d.db.idx"); unlink("edge_test_live_buf2d.db.sidx");
+    unlink(db3); unlink("edge_test_live_buf3d.db.idx"); unlink("edge_test_live_buf3d.db.sidx");
+    printf("  -> PASSED\n");
+}
+
 int main(void)
 {
     printf("==================================================\n");
@@ -903,6 +991,7 @@ int main(void)
     test_dod_compression();
     test_spatial_index();
     test_lifecycle_management();
+    test_buffer_query_and_concurrent_tail_scan();
 
     printf("==================================================\n");
     printf("       ALL EDGE-CASE TESTS PASSED SUCCESSFULLY!   \n");

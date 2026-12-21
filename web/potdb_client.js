@@ -1,0 +1,232 @@
+/*
+ * Thin ES-module JS client for potDB WASM.
+ *
+ * Works in both the browser main thread and Web Workers.
+ * Uses Emscripten IDBFS for persistent storage and SoA typed-array views
+ * over src/wasm/wasm_api.c with zero C struct packing in JS.
+ */
+
+export const PTDB_TIME_UNIT = {
+  MS: 1,
+  SEC: 2,
+  US: 3,
+  NS: 4,
+};
+
+export const PTDB_SYNC = {
+  ALWAYS: 0,
+  NONE: 1,
+  PERIODIC: 2,
+};
+
+export const PTDB_COMPRESS = {
+  NONE: 0,
+  DOD: 1,
+};
+
+export class PotDBClient {
+  constructor(module) {
+    this.mod = module;
+    this.fs = module.FS;
+    this.idbMounted = false;
+  }
+
+  static async load(createPotDB) {
+    const mod = await createPotDB();
+    return new PotDBClient(mod);
+  }
+
+  mountIDBFS(dir = "/data") {
+    try {
+      this.fs.mkdir(dir);
+    } catch (_) {
+      // Directory already exists.
+    }
+    this.fs.mount(this.fs.filesystems.IDBFS, {}, dir);
+    this.idbMounted = true;
+  }
+
+  restore() {
+    return new Promise((resolve, reject) => {
+      if (!this.idbMounted) return reject(new Error("Call mountIDBFS() first"));
+      this.fs.syncfs(true, (err) => (err ? reject(err) : resolve()));
+    });
+  }
+
+  persist() {
+    return new Promise((resolve, reject) => {
+      if (!this.idbMounted) return reject(new Error("Call mountIDBFS() first"));
+      this.fs.syncfs(false, (err) => (err ? reject(err) : resolve()));
+    });
+  }
+
+  initDB(path, dim = 2, timeUnit = PTDB_TIME_UNIT.SEC, compression = PTDB_COMPRESS.DOD) {
+    return this.mod.ccall(
+      "ptdb_init_ex",
+      "number",
+      ["string", "number", "number", "number"],
+      [path, dim, timeUnit, compression]
+    );
+  }
+
+  openWriter(path, opts = {}) {
+    const {
+      maxPoints = 500,
+      maxTimeWindowMs = 5000,
+      syncMode = PTDB_SYNC.NONE,
+      enableSpatialIndex = true,
+    } = opts;
+    return this.mod.ccall(
+      "ptdb_wasm_open",
+      "number",
+      ["string", "number", "number", "number", "number"],
+      [path, maxPoints, maxTimeWindowMs, syncMode, enableSpatialIndex ? 1 : 0]
+    );
+  }
+
+  insertBatch2D(db, timestamps, xs, ys) {
+    const n = timestamps.length;
+    const tArr = timestamps instanceof BigInt64Array ? timestamps : BigInt64Array.from(timestamps, BigInt);
+    const xArr = xs instanceof Float32Array ? xs : Float32Array.from(xs);
+    const yArr = ys instanceof Float32Array ? ys : Float32Array.from(ys);
+
+    const tPtr = this.mod._malloc(n * 8);
+    const xPtr = this.mod._malloc(n * 4);
+    const yPtr = this.mod._malloc(n * 4);
+    try {
+      this.mod.HEAP64.set(tArr, tPtr >> 3);
+      this.mod.HEAPF32.set(xArr, xPtr >> 2);
+      this.mod.HEAPF32.set(yArr, yPtr >> 2);
+      return this.mod._ptdb_wasm_insert_batch_2d(db, tPtr, xPtr, yPtr, n);
+    } finally {
+      this.mod._free(tPtr);
+      this.mod._free(xPtr);
+      this.mod._free(yPtr);
+    }
+  }
+
+  insertBatch3D(db, timestamps, xs, ys, zs) {
+    const n = timestamps.length;
+    const tArr = timestamps instanceof BigInt64Array ? timestamps : BigInt64Array.from(timestamps, BigInt);
+    const xArr = xs instanceof Float32Array ? xs : Float32Array.from(xs);
+    const yArr = ys instanceof Float32Array ? ys : Float32Array.from(ys);
+    const zArr = zs instanceof Float32Array ? zs : Float32Array.from(zs);
+
+    const tPtr = this.mod._malloc(n * 8);
+    const xPtr = this.mod._malloc(n * 4);
+    const yPtr = this.mod._malloc(n * 4);
+    const zPtr = this.mod._malloc(n * 4);
+    try {
+      this.mod.HEAP64.set(tArr, tPtr >> 3);
+      this.mod.HEAPF32.set(xArr, xPtr >> 2);
+      this.mod.HEAPF32.set(yArr, yPtr >> 2);
+      this.mod.HEAPF32.set(zArr, zPtr >> 2);
+      return this.mod._ptdb_wasm_insert_batch_3d(db, tPtr, xPtr, yPtr, zPtr, n);
+    } finally {
+      this.mod._free(tPtr);
+      this.mod._free(xPtr);
+      this.mod._free(yPtr);
+      this.mod._free(zPtr);
+    }
+  }
+
+  flush(db) {
+    return this.mod._ptdb_flush(db);
+  }
+
+  closeWriter(db) {
+    return this.mod._ptdb_close(db);
+  }
+
+  buildSpatialIndex(path) {
+    return this.mod.ccall("ptdb_build_spatial_index", "number", ["string"], [path]);
+  }
+
+  compact(path) {
+    return this.mod.ccall("ptdb_compact", "number", ["string", "number"], [path, 0]);
+  }
+
+  openReader(path) {
+    return this.mod.ccall("ptdb_reader_open", "number", ["string"], [path]);
+  }
+
+  closeReader(reader) {
+    this.mod._ptdb_reader_close(reader);
+  }
+
+  queryBox2D(reader, range, maxPoints = 100000) {
+    const tPtr = this.mod._malloc(maxPoints * 8);
+    const xPtr = this.mod._malloc(maxPoints * 4);
+    const yPtr = this.mod._malloc(maxPoints * 4);
+    try {
+      const count = this.mod._ptdb_wasm_query_2d(
+        reader,
+        BigInt(range.minTime),
+        BigInt(range.maxTime),
+        range.minX,
+        range.maxX,
+        range.minY,
+        range.maxY,
+        tPtr,
+        xPtr,
+        yPtr,
+        maxPoints
+      );
+      return {
+        count,
+        timestamps: this.mod.HEAP64.slice(tPtr >> 3, (tPtr >> 3) + count),
+        xs: this.mod.HEAPF32.slice(xPtr >> 2, (xPtr >> 2) + count),
+        ys: this.mod.HEAPF32.slice(yPtr >> 2, (yPtr >> 2) + count),
+      };
+    } finally {
+      this.mod._free(tPtr);
+      this.mod._free(xPtr);
+      this.mod._free(yPtr);
+    }
+  }
+
+  queryBox3D(reader, range, maxPoints = 100000) {
+    const tPtr = this.mod._malloc(maxPoints * 8);
+    const xPtr = this.mod._malloc(maxPoints * 4);
+    const yPtr = this.mod._malloc(maxPoints * 4);
+    const zPtr = this.mod._malloc(maxPoints * 4);
+    try {
+      const count = this.mod._ptdb_wasm_query_3d(
+        reader,
+        BigInt(range.minTime),
+        BigInt(range.maxTime),
+        range.minX,
+        range.maxX,
+        range.minY,
+        range.maxY,
+        range.minZ,
+        range.maxZ,
+        tPtr,
+        xPtr,
+        yPtr,
+        zPtr,
+        maxPoints
+      );
+      return {
+        count,
+        timestamps: this.mod.HEAP64.slice(tPtr >> 3, (tPtr >> 3) + count),
+        xs: this.mod.HEAPF32.slice(xPtr >> 2, (xPtr >> 2) + count),
+        ys: this.mod.HEAPF32.slice(yPtr >> 2, (yPtr >> 2) + count),
+        zs: this.mod.HEAPF32.slice(zPtr >> 2, (zPtr >> 2) + count),
+      };
+    } finally {
+      this.mod._free(tPtr);
+      this.mod._free(xPtr);
+      this.mod._free(yPtr);
+      this.mod._free(zPtr);
+    }
+  }
+
+  exportFile(path) {
+    return this.fs.readFile(path);
+  }
+
+  importFile(path, bytes) {
+    this.fs.writeFile(path, bytes);
+  }
+}

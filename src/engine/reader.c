@@ -668,3 +668,57 @@ uint64_t ptdb_query_range_3d(PTDBReader *reader, const PTDBQueryRange3D *range, 
     };
     return query_range_common(reader, &q);
 }
+
+typedef struct {
+    Point2D *out;
+    uint64_t count;
+    uint64_t max_points;
+} QueryBuffer2DCtx;
+
+typedef struct {
+    Point3D *out;
+    uint64_t count;
+    uint64_t max_points;
+} QueryBuffer3DCtx;
+
+static void query_buffer_2d_cb(const Point2D *point, void *user_data)
+{
+    QueryBuffer2DCtx *ctx = (QueryBuffer2DCtx *)user_data;
+    if (ctx->count < ctx->max_points)
+    {
+        ctx->out[ctx->count++] = *point;
+    }
+}
+
+static void query_buffer_3d_cb(const Point3D *point, void *user_data)
+{
+    QueryBuffer3DCtx *ctx = (QueryBuffer3DCtx *)user_data;
+    if (ctx->count < ctx->max_points)
+    {
+        ctx->out[ctx->count++] = *point;
+    }
+}
+
+uint64_t ptdb_query_buffer_2d(PTDBReader *reader, const PTDBQueryRange2D *range, Point2D *out_points, uint64_t max_points)
+{
+    if (!reader || !range || !out_points || max_points == 0) return 0;
+    QueryBuffer2DCtx ctx = {
+        .out = out_points,
+        .count = 0,
+        .max_points = max_points
+    };
+    ptdb_query_range_2d(reader, range, query_buffer_2d_cb, &ctx);
+    return ctx.count;
+}
+
+uint64_t ptdb_query_buffer_3d(PTDBReader *reader, const PTDBQueryRange3D *range, Point3D *out_points, uint64_t max_points)
+{
+    if (!reader || !range || !out_points || max_points == 0) return 0;
+    QueryBuffer3DCtx ctx = {
+        .out = out_points,
+        .count = 0,
+        .max_points = max_points
+    };
+    ptdb_query_range_3d(reader, range, query_buffer_3d_cb, &ctx);
+    return ctx.count;
+}

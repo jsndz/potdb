@@ -35,7 +35,7 @@ typedef enum {
     PTDB_OK = 0,
     PTDB_ERR_IO = -1,
     PTDB_ERR_NON_MONOTONIC = -2,
-    PTDB_ERR_CHECKSUM = -2
+    PTDB_ERR_CHECKSUM = -3
 } PTDBStatus;
 
 #pragma pack(push, 1)
@@ -147,6 +147,9 @@ uint8_t ptdb_reader_get_dim(const PTDBReader *reader);
 
 uint64_t ptdb_query_range_2d(PTDBReader *reader, const PTDBQueryRange2D *range, ptdb_point_2d_callback callback, void *user_data);
 uint64_t ptdb_query_range_3d(PTDBReader *reader, const PTDBQueryRange3D *range, ptdb_point_3d_callback callback, void *user_data);
+
+uint64_t ptdb_query_buffer_2d(PTDBReader *reader, const PTDBQueryRange2D *range, Point2D *out_points, uint64_t max_points);
+uint64_t ptdb_query_buffer_3d(PTDBReader *reader, const PTDBQueryRange3D *range, Point3D *out_points, uint64_t max_points);
 
 int ptdb_build_spatial_index(const char *filepath);
 

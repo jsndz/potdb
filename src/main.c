@@ -1,7 +1,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "ptdb.h"
+#include "core/format.h"
 #include "core/parse.h"
 
 static void print_database(const char *filepath)
@@ -78,15 +82,188 @@ void print_cb3(const Point3D *p, void *ud) {
     (void)ud;
     printf("(%ld, %.4f, %.4f, %.4f)\n", (long)p->timestamp, p->x, p->y, p->z);
 }
+static const char *time_unit_name(uint8_t u)
+{
+    switch (u)
+    {
+        case PTDB_TIME_UNIT_MS:  return "ms";
+        case PTDB_TIME_UNIT_SEC: return "s";
+        case PTDB_TIME_UNIT_US:  return "us";
+        case PTDB_TIME_UNIT_NS:  return "ns";
+        default:                 return "unknown";
+    }
+}
+
+static int print_stats(const char *filepath)
+{
+    int fd = open(filepath, O_RDONLY);
+    if (fd == -1)
+    {
+        perror("stats: open");
+        return 1;
+    }
+
+    uint8_t raw_hdr[FILE_HEADER_SIZE];
+    ssize_t hr = read(fd, raw_hdr, FILE_HEADER_SIZE);
+    close(fd);
+    if (hr != (ssize_t)FILE_HEADER_SIZE)
+    {
+        fprintf(stderr, "Error: Failed to read header from '%s'.\n", filepath);
+        return 1;
+    }
+
+    FileHeader fh;
+    deserialize_file_header(&fh, raw_hdr);
+    if (fh.magic != PTDB_FILE_MAGIC || (fh.dim != 2 && fh.dim != 3))
+    {
+        fprintf(stderr, "Error: Invalid potDB file '%s'.\n", filepath);
+        return 1;
+    }
+
+    struct stat st_db, st_idx, st_sidx;
+    char idx_path[1040], sidx_path[1040];
+    snprintf(idx_path, sizeof(idx_path), "%s.idx", filepath);
+    snprintf(sidx_path, sizeof(sidx_path), "%s.sidx", filepath);
+
+    long long db_size = (stat(filepath, &st_db) == 0) ? (long long)st_db.st_size : -1;
+    bool has_idx = (stat(idx_path, &st_idx) == 0);
+    bool has_sidx = (stat(sidx_path, &st_sidx) == 0);
+
+    uint8_t comp_mode = (uint8_t)(fh.reserved & 0xFFU);
+    printf("File:        %s (%lld bytes)\n", filepath, db_size);
+    printf("Header:      v%u | %uD | time_unit=%u (%s) | compression=%s\n",
+           fh.version, fh.dim, fh.time_unit, time_unit_name(fh.time_unit),
+           (comp_mode == PTDB_COMPRESS_DOD) ? "DOD+XOR" : "NONE");
+    printf("Indexes:     .idx=");
+    if (has_idx) printf("%lld bytes", (long long)st_idx.st_size);
+    else printf("absent");
+    printf(" | .sidx=");
+    if (has_sidx) printf("%lld bytes\n", (long long)st_sidx.st_size);
+    else printf("absent\n");
+
+    PTDBReader *reader = ptdb_reader_open(filepath);
+    if (!reader) return 1;
+
+    uint64_t chunks = 0;
+    uint64_t total_points = 0;
+    int64_t min_time = 0, max_time = 0;
+    bool has_points = false;
+    void *pts = NULL;
+    uint32_t cnt = 0;
+    int rc;
+
+    if (fh.dim == 2)
+    {
+        ChunkHeader2D ch;
+        while ((rc = ptdb_reader_next_chunk(reader, &ch, &pts, &cnt)) == 1)
+        {
+            chunks++;
+            total_points += cnt;
+            if (!has_points || ch.start_time < min_time) min_time = ch.start_time;
+            if (!has_points || ch.end_time > max_time) max_time = ch.end_time;
+            has_points = true;
+        }
+    }
+    else
+    {
+        ChunkHeader3D ch;
+        while ((rc = ptdb_reader_next_chunk(reader, &ch, &pts, &cnt)) == 1)
+        {
+            chunks++;
+            total_points += cnt;
+            if (!has_points || ch.start_time < min_time) min_time = ch.start_time;
+            if (!has_points || ch.end_time > max_time) max_time = ch.end_time;
+            has_points = true;
+        }
+    }
+    ptdb_reader_close(reader);
+
+    printf("Chunks:      %lu (%lu points)\n", (unsigned long)chunks, (unsigned long)total_points);
+    if (has_points)
+    {
+        printf("Time Range:  [%ld .. %ld]\n", (long)min_time, (long)max_time);
+    }
+    else
+    {
+        printf("Time Range:  (empty)\n");
+    }
+
+    if (rc < 0)
+    {
+        printf("Integrity:   ERROR after %lu verified chunk(s)\n", (unsigned long)chunks);
+        return 1;
+    }
+    printf("Integrity:   OK (%lu/%lu chunks verified)\n", (unsigned long)chunks, (unsigned long)chunks);
+    return 0;
+}
+
+static bool parse_sync_flag(const char *arg, uint8_t *mode_out)
+{
+    if (strcmp(arg, "--sync=always") == 0)
+    {
+        *mode_out = PTDB_SYNC_ALWAYS;
+        return true;
+    }
+    if (strcmp(arg, "--sync=periodic") == 0)
+    {
+        *mode_out = PTDB_SYNC_PERIODIC;
+        return true;
+    }
+    if (strcmp(arg, "--sync=none") == 0)
+    {
+        *mode_out = PTDB_SYNC_NONE;
+        return true;
+    }
+    return false;
+}
+
 int main(int argc, char *argv[])
 {
     if (argc < 2)
     {
-        fprintf(stderr, "Usage: %s <file> [init <dim> [time_unit] | insert <timestamp> <x> <y> [z] | select | dump]\n", argv[0]);
+        fprintf(stderr,
+                "Usage: %s <file> [--sync=always|periodic|none] "
+                "[init <dim> [time_unit] | insert <ts> <x> <y> [z] | query ... | stats | inspect | compact | dump]\n",
+                argv[0]);
         exit(EXIT_FAILURE);
     }
 
     char *db_filename = argv[1];
+    uint8_t sync_mode = PTDB_DEFAULT_SYNC_MODE;
+    char **pos_argv = (char **)malloc((size_t)argc * sizeof(char *));
+    if (!pos_argv) return 1;
+
+    int pos_argc = 0;
+    pos_argv[pos_argc++] = argv[0];
+    pos_argv[pos_argc++] = argv[1];
+    for (int i = 2; i < argc; i++)
+    {
+        if (strncmp(argv[i], "--sync=", 7) == 0)
+        {
+            if (!parse_sync_flag(argv[i], &sync_mode))
+            {
+                fprintf(stderr, "Error: Invalid sync mode '%s' (expected always|periodic|none)\n", argv[i] + 7);
+                free(pos_argv);
+                return 1;
+            }
+            continue;
+        }
+        pos_argv[pos_argc++] = argv[i];
+    }
+
+    argc = pos_argc;
+    argv = pos_argv;
+
+    PTDBConfig writer_cfg = {
+        .sync_mode = sync_mode
+    };
+
+    if (argc >= 3 && (strcmp(argv[2], "stats") == 0 || strcmp(argv[2], "inspect") == 0))
+    {
+        int rc = print_stats(db_filename);
+        free(pos_argv);
+        return rc;
+    }
 
     if (argc >= 3 && strcmp(argv[2], "init") == 0)
     {
@@ -198,7 +375,7 @@ int main(int argc, char *argv[])
 
     if (argc >= 3 && strcmp(argv[2], "insert") == 0)
     {
-        PTDB *db = ptdb_open(db_filename, NULL);
+        PTDB *db = ptdb_open(db_filename, &writer_cfg);
         if (!db)
         {
             return 1;
@@ -261,7 +438,7 @@ int main(int argc, char *argv[])
         return 0;
     }
 
-    PTDB *db = ptdb_open(db_filename, NULL);
+    PTDB *db = ptdb_open(db_filename, &writer_cfg);
     if (!db)
     {
         return 1;

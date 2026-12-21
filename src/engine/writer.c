@@ -80,7 +80,9 @@ static void sync_parent_directory(const char *filepath)
     int dir_fd = open(dir_buf, O_RDONLY | O_DIRECTORY);
     if (dir_fd != -1)
     {
+#ifndef __EMSCRIPTEN__
         fsync(dir_fd);
+#endif
         close(dir_fd);
     }
 }

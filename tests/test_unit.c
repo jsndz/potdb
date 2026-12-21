@@ -231,7 +231,7 @@ static void test_crc32_and_corruption_detection(void)
     reader = ptdb_reader_open(TEST_DB_2D);
     assert(reader != NULL);
     int res = ptdb_reader_next_chunk(reader, NULL, NULL, &count);
-    assert(res == -2);
+    assert(res == PTDB_ERR_CHECKSUM);
     ptdb_reader_close(reader);
 
     unlink(TEST_DB_2D);
