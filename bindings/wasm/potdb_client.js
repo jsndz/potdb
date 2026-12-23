@@ -3,7 +3,7 @@
  *
  * Works in both the browser main thread and Web Workers.
  * Uses Emscripten IDBFS for persistent storage and SoA typed-array views
- * over src/wasm/wasm_api.c with zero C struct packing in JS.
+ * over bindings/wasm/wasm_api.c with zero C struct packing in JS.
  */
 
 export const PTDB_TIME_UNIT = {

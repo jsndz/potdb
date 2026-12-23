@@ -1,0 +1,29 @@
+{
+  "name": "@potdb/wasm",
+  "version": "0.1.0",
+  "description": "Lightweight WebAssembly build of potDB — embedded 2D/3D spatiotemporal database for browsers and Web Workers.",
+  "type": "module",
+  "main": "./potdb_client.js",
+  "exports": {
+    ".": "./potdb_client.js",
+    "./potdb.js": "./potdb.js",
+    "./potdb.wasm": "./potdb.wasm"
+  },
+  "files": [
+    "potdb_client.js",
+    "potdb.js",
+    "potdb.wasm"
+  ],
+  "license": "MIT",
+  "keywords": [
+    "potdb",
+    "database",
+    "wasm",
+    "webassembly",
+    "spatiotemporal",
+    "time-series",
+    "geospatial",
+    "indexeddb",
+    "idbfs"
+  ]
+}

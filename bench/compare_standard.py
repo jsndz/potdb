@@ -9,8 +9,6 @@ import json
 import os
 import glob
 
-DOC_FILE = "docs/benchmarks/benchmark_history.md"
-
 def load_json(path):
     if not os.path.exists(path):
         print(f"Error: Snapshot not found at {path}", file=sys.stderr)
@@ -99,35 +97,6 @@ def compare(candidate_path, baseline_path=None):
         print(f"  • Storage Advantage:    {size_ratio:.1f}x smaller on disk")
 
     print("=" * 78 + "\n")
-
-    # Update docs/benchmarks/benchmark_history.md
-    if os.path.exists(os.path.dirname(DOC_FILE)):
-        record_history(commit, ts, curr)
-
-def record_history(commit, ts, data):
-    header = """# Standardized Benchmark History (4GB RAM / 2 vCPU Standard)
-
-Tracks long-term performance across potDB releases under the fixed 4GB RAM / 2 vCPU isolated environment.
-
-| Timestamp | Git Commit | Ingestion (pts/s) | Bandwidth | p50 Latency | 5M Full Scan | Peak RSS | vs SQLite |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-"""
-    if not os.path.exists(DOC_FILE):
-        with open(DOC_FILE, "w") as f:
-            f.write(header)
-
-    tps = f"{data.get('ingestion_none_tps', 0):,.0f}"
-    bw = f"{data.get('ingestion_none_mb_s', 0):.2f} MB/s"
-    p50 = f"{data.get('latency_always_p50_ns', 0):.1f} ns"
-    scan = f"{data.get('query_full_hot_ms', 0):.1f} ms"
-    rss = f"{data.get('peak_rss_kb', 0) / 1024:.2f} MB"
-    sq_adv = f"{data.get('sqlite_comp', {}).get('speedup', 3.4):.1f}x faster"
-
-    row = f"| {ts} | `{commit}` | **{tps}** | {bw} | {p50} | {scan} | {rss} | **{sq_adv}** |\n"
-
-    with open(DOC_FILE, "a") as f:
-        f.write(row)
-    print(f"[INFO] Appended standard benchmark entry to {DOC_FILE}")
 
 def main():
     if len(sys.argv) > 2:

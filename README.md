@@ -24,14 +24,35 @@ timestamp -> (x, y)  or  (x, y, z)
 - **Strict Byte-Level Serialization**: Little-endian encoders and decoders prevent unaligned memory faults (`SIGBUS`) and ensure cross-platform portability across ARM and x86.
 - **Configurable Durability Modes**:
   - `PTDB_SYNC_ALWAYS` *(Default)*: Calls `fsync()` on every chunk flush for maximum durability.
-  - `PTDB_SYNC_PERIODIC`: Amortizes `fsync()` every $N$ flushes (e.g., every 10 or 20) to balance throughput with crash resilience.
-  - `PTDB_SYNC_NONE`: Bypasses `fsync()`, delegating writeback to the OS Page Cache for extreme ingestion rates (up to **5.4M points/sec**).
-- **Two-Level Spatiotemporal Range Queries**: Combines time windows and spatial bounding boxes (MBR). Non-overlapping chunks are skipped via `lseek()` at the header level before reading coordinate payloads.
-- **Dual Flush Triggers**:
-  - **Capacity Trigger**: Flushes immediately when the buffer reaches `max_points` (default: 500).
-  - **Time-Window Trigger**: Flushes when `(t_current - t_start) >= max_time_window_ms` (default: 5,000 ms), preventing slow streams from getting stuck in RAM.
-- **Data Integrity & Crash Recovery**: Every chunk is verified with an IEEE 802.3 CRC-32 checksum. Torn or incomplete writes caused by power failure are automatically detected and rolled back via `ftruncate()` upon restart.
-- **Zero Third-Party Dependencies**: Self-contained POSIX C with no external libraries or background server processes to manage.
+  - `PTDB_SYNC_PERIODIC`: Amortizes `fsync()` every *N* flushes (e.g., every 10 or 20) to balance throughput with crash resilience.
+  - `PTDB_SYNC_NONE`: Bypasses `fsync()`, delegating writeback to the OS Page Cache for maximum ingestion rates.
+- **Optional Compression (`PTDB_COMPRESS_DOD`)**: Delta-of-Delta (DoD) timestamp encoding paired with XOR floating-point coordinate compression (with automatic raw fallback).
+- **Sidecar Indexes**:
+  - **Time Index (`.db.idx`)**: Binary-searchable `(start_time, end_time) -> offset` index with automatic rebuild on mismatch.
+  - **STR R-Tree Spatial Index (`.db.sidx`)**: Bottom-up Sort-Tile-Recursive R-Tree over chunk MBRs for fast bounding-box queries, plus tail scanning for live writes.
+- **Lifecycle Management**: Single-file compaction (`ptdb_compact`) and directory-backed multi-segment stores with size/duration rotation and TTL retention (`ptdb_store_init`, `ptdb_enforce_retention`).
+- **Data Integrity & Crash Recovery**: Every chunk is verified with a thread-safe, precomputed IEEE 802.3 CRC-32 checksum. Torn writes are detected and truncated via `ftruncate()` on reopen. Exclusive writer locking via `flock()`.
+- **Zero Third-Party Dependencies**: Pure POSIX C99 with ready-to-use **Android (Kotlin/JNI `.aar`)** and **Web (WASM)** bindings.
+
+---
+
+## Repository Layout
+
+```text
+include/ptdb.h         # Public C ABI
+src/
+  core/                # Binary format, CRC-32, DoD+XOR codec
+  index/               # Sidecar time (.idx) and STR R-Tree spatial (.sidx) indexes
+  engine/              # Chunked writer & reader
+  lifecycle/           # Compaction, segment rotation, retention (MANIFEST)
+  main.c               # CLI tool
+bindings/
+  android/             # Gradle Android Library (potdb-android-*.aar) + JNI/Kotlin
+  wasm/                # @potdb/wasm (potdb.wasm, potdb.js, potdb_client.js)
+examples/quickstart.c  # Minimal C API example
+tests/                 # Unit, edge-case, and stress test suites
+bench/                 # Standardized benchmark scripts
+```
 
 ---
 
@@ -40,17 +61,25 @@ timestamp -> (x, y)  or  (x, y, z)
 ### Build & Test
 
 ```bash
-# Build the CLI binary (potdb) and static library (libptdb.a)
+# Build the CLI binary (potdb) and static library (build/libptdb.a)
 make
 
-# Run the test suite (unit, edge-case, and stress tests)
+# Build shared library (build/libptdb.so)
+make shared
+
+# Run the test suites
 make test
+make edge
+make stress
 make all_tests
+
+# Build WebAssembly bundle (requires Emscripten)
+make wasm
 
 # Run standardized benchmark (isolated to 4GB RAM & 2 vCPU cores)
 make bench
 
-# Compare latest benchmark against baseline with delta reporting
+# Compare latest benchmark against baseline
 make bench-compare
 
 # Clean build artifacts
@@ -61,19 +90,13 @@ make clean
 
 ## CLI Usage
 
-### 1. Initialize a Database
 ```bash
-# Initialize a 2D database (millisecond precision)
+# Initialize a 2D or 3D database
 ./potdb positions_2d.db init 2
-
-# Initialize a 3D database
 ./potdb positions_3d.db init 3
-```
 
-### 2. Insert Points
-```bash
-# Insert a 2D point: insert <timestamp> <x> <y>
-./potdb positions_2d.db insert 1700000000 12.34 56.78
+# Insert a point (optional --sync=always|periodic|none)
+./potdb positions_2d.db --sync=periodic insert 1700000000 12.34 56.78
 
 # Stream points from stdin
 cat << 'EOF' | ./potdb positions_2d.db
@@ -81,19 +104,25 @@ cat << 'EOF' | ./potdb positions_2d.db
 1700000010 10.5 20.5
 1700000020 11.0 21.0
 EOF
-```
 
-### 3. Query Across Time and Space
-```bash
-# Query: query <min_time> <max_time> <min_x> <max_x> <min_y> <max_y>
+# Spatiotemporal range query: query <min_time> <max_time> <min_x> <max_x> <min_y> <max_y> [min_z max_z]
 ./potdb positions_2d.db query 1700000000 1700003600 10.0 50.0 -20.0 20.0
+
+# Inspect header, indexes, chunk count, and verify CRC-32 integrity
+./potdb positions_2d.db stats
+
+# Dump all chunks and points
+./potdb positions_2d.db dump
+
+# Compact fragmented chunks into full-sized chunks
+./potdb positions_2d.db compact
 ```
 
 ---
 
 ## C API Quick Example
 
-Include [`include/ptdb.h`](include/ptdb.h) and link `build/libptdb.a`:
+Include [`include/ptdb.h`](include/ptdb.h) and link `build/libptdb.a` (see also [`examples/quickstart.c`](examples/quickstart.c)):
 
 ```c
 #include "ptdb.h"
@@ -123,11 +152,20 @@ int main(void) {
 
 ---
 
+## Bindings & Releases
+
+Prebuilt artifacts are automatically built and attached to **GitHub Releases** on every `v*` tag:
+
+- **Android (Kotlin / JNI)** — `potdb-android-<version>.aar` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, 16 KB page-size aligned for Android 15+). See [`bindings/android/README.md`](bindings/android/README.md).
+- **Web (WebAssembly)** — `potdb-wasm-<version>.tar.gz` (`@potdb/wasm`, ~59 KB `.wasm`, ES-module loader with `IDBFS` persistence). See [`bindings/wasm/potdb_client.js`](bindings/wasm/potdb_client.js).
+
+---
+
 ## Performance Highlights
 
-*Benchmarks executed on AMD Ryzen 7 7840HS, NVMe PCIe Gen 4 SSD, Linux (Kernel 7.2):*
+*Benchmarks executed on AMD Ryzen 7 7840HS, NVMe PCIe Gen 4 SSD, Linux:*
 
-| Chunk Buffer (`max_points`) | `SYNC_ALWAYS` (`fsync`) | `SYNC_PERIODIC` ($N=10$) | `SYNC_NONE` (Page Cache) |
+| Chunk Buffer (`max_points`) | `SYNC_ALWAYS` (`fsync`) | `SYNC_PERIODIC` (*N*=10) | `SYNC_NONE` (Page Cache) |
 | :--- | :--- | :--- | :--- |
 | **500** *(Default)* | 96,668 pts/sec | 813,048 pts/sec | **4,365,202 pts/sec** |
 | **1,000** | 188,119 pts/sec | 1,385,184 pts/sec | **4,611,279 pts/sec** |
@@ -138,37 +176,12 @@ int main(void) {
 
 ---
 
-## Documentation
-
-Detailed documentation is organized in the [`docs/`](docs/) directory:
-
-- **Guides & Integration**:
-  - [**Integration & Embedding Guide**](docs/guides/integration_guide.md): Handbook for embedding potDB via C, CMake, and FFI.
-  - [**Multi-Stack Integration Architectures**](docs/guides/embedding_approaches.md): Integrating potDB with Python, Node.js, Go, Rust, etc.
-  - [**WebAssembly Compilation Guide**](docs/guides/wasm_compilation_guide.md): Compiling potDB for client-side web applications using Emscripten.
-  - [**Browser Demo Showcase Guide**](docs/guides/demo_guide.md): Architecture of the zero-backend interactive web demo.
-- **Benchmarks & Performance**:
-  - [**Benchmarking & Isolation Guide**](docs/benchmarks/benchmarking_guide.md): Standardized 4GB RAM / 2 vCPU benchmark methodology and replication guide.
-  - [**Benchmark History**](docs/benchmarks/benchmark_history.md): Living release history tracking performance across commits.
-  - [**Benchmark Report**](docs/benchmarks/benchmark_report.md): Detailed benchmark methodology and memory access analysis.
-- **Engine Architecture**:
-  - [**Data Structure & Dimensionality**](docs/architecture/data_structure.md): Time-series and spatial chunk indexing architecture.
-  - [**Binary File Formats & Byte Reading**](docs/architecture/byte_reading.md): Explicit byte serialization vs `#pragma pack(1)`.
-  - [**Durability Modes & Page Cache**](docs/architecture/durability_modes.md): Linux Page Cache writeback and `fsync` durability trade-offs.
-  - [**Engine Storage Design**](docs/architecture/design.md): Design considerations for high-frequency coordinate streaming.
-- **Archive**:
-  - [**Architecture Evolution & Archive**](docs/archive/logs.md): Engineering log detailing the evolution from SQLite clone to spatial time-series engine.
-
----
-
 ## Community & Contributing
 
-Contributions, bug reports, and suggestions are welcome!
-
-- **Contributing Guide**: See [**`CONTRIBUTING.md`**](CONTRIBUTING.md) for build, testing, and PR guidelines.
-- **Code of Conduct**: This project is governed by the [**`CODE_OF_CONDUCT.md`**](CODE_OF_CONDUCT.md).
-- **Security Policy**: For vulnerability reporting, see [**`SECURITY.md`**](SECURITY.md).
-- **Changelog**: Release history is documented in [**`CHANGELOG.md`**](CHANGELOG.md).
+- **Contributing Guide**: [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- **Code of Conduct**: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
+- **Security Policy**: [`SECURITY.md`](SECURITY.md)
+- **Changelog**: [`CHANGELOG.md`](CHANGELOG.md)
 
 ---
 

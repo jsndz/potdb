@@ -88,9 +88,9 @@ bench-compare:
 
 all_tests: test edge stress
 
-WASM_DIR = web
+WASM_DIR = bindings/wasm
 WASM_TARGET = $(WASM_DIR)/potdb.js
-WASM_SRCS = $(ENGINE_SRCS) $(SRC_DIR)/wasm/wasm_api.c
+WASM_SRCS = $(ENGINE_SRCS) $(WASM_DIR)/wasm_api.c
 EMCC ?= $(shell which emcc 2>/dev/null || echo /usr/lib/emscripten/emcc)
 
 wasm: $(WASM_TARGET)

@@ -13,8 +13,12 @@ build/
 *.idx
 *.sidx
 *.log
-web/potdb.js
-web/potdb.wasm
+bindings/wasm/potdb.js
+bindings/wasm/potdb.wasm
+bindings/android/.gradle/
+bindings/android/.cxx/
+bindings/android/build/
 project.md
 *.json
+!bindings/wasm/package.json
 docs

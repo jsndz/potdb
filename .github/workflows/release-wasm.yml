@@ -1,0 +1,60 @@
+name: Release WASM Bundle
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-wasm:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Determine version
+        id: ver
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build WASM bundle
+        run: make wasm
+
+      - name: Package WASM tarball
+        run: |
+          node -e "
+            const fs = require('fs');
+            const p = 'bindings/wasm/package.json';
+            const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
+            pkg.version = '${{ steps.ver.outputs.version }}';
+            fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + '\n');
+          "
+          tar -czf "potdb-wasm-${{ steps.ver.outputs.version }}.tar.gz" \
+            -C bindings/wasm package.json potdb_client.js potdb.js potdb.wasm
+
+      - name: Upload WASM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: potdb-wasm-${{ steps.ver.outputs.version }}
+          path: potdb-wasm-${{ steps.ver.outputs.version }}.tar.gz
+
+      - name: Attach WASM bundle to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: potdb-wasm-${{ steps.ver.outputs.version }}.tar.gz
+          generate_release_notes: true

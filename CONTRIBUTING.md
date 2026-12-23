@@ -104,7 +104,7 @@ valgrind --leak-check=full --show-leak-kinds=all --error-exitcode=1 ./build/test
 3. **Validation**:
    - Ensure `make all_tests` passes cleanly.
    - If adding new features, include corresponding unit or edge-case tests in `tests/`.
-   - Update relevant documentation in `docs/` or `README.md`.
+   - Update `README.md` if public behavior or CLI usage changed.
 
 4. **Submit**:
    - Push your branch to GitHub and open a Pull Request against `master`.
