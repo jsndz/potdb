@@ -4,7 +4,7 @@ db.db
 todo.md
 x.md
 db
-potdb
+/potdb
 compile_commands.json
 # plan.md
 .cache

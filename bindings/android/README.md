@@ -10,7 +10,7 @@ Users do **not** need the Android NDK, CMake, or the potDB C source code.
 
 ```kotlin
 dependencies {
-    implementation(files("libs/potdb-android-0.1.0.aar"))
+    implementation(files("libs/potdb-android-0.2.0.aar"))
 }
 ```
 
@@ -75,11 +75,11 @@ PotDBReader(dbPath).use { r ->
 Push a version tag to trigger `.github/workflows/release-android.yml`:
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
-GitHub Actions builds `potdb-android-0.1.0.aar` (with `arm64-v8a`, `armeabi-v7a`, and `x86_64` prebuilt `.so` libraries) and attaches it directly to the GitHub Release.
+GitHub Actions builds `potdb-android-0.2.0.aar` (with `arm64-v8a`, `armeabi-v7a`, and `x86_64` prebuilt `.so` libraries) and attaches it directly to the GitHub Release.
 
 ## Notes
 - Always store `.db`, `.db.idx`, and `.db.sidx` inside **`context.filesDir`** (full POSIX support for `flock`, `fsync`, `ftruncate`, `lseek`).
