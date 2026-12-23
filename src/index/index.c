@@ -139,6 +139,7 @@ static int rebuild_index_from_db(int idx_fd, int db_fd, uint8_t dim, off_t valid
         {
             ChunkHeader2D ch;
             deserialize_chunk_header_2d(&ch, ch_buf);
+            if (ch.magic != PTDB_CHUNK_MAGIC) break;
             start_time = ch.start_time;
             end_time = ch.end_time;
             payload_size = ch.payload_size;
@@ -147,11 +148,13 @@ static int rebuild_index_from_db(int idx_fd, int db_fd, uint8_t dim, off_t valid
         {
             ChunkHeader3D ch;
             deserialize_chunk_header_3d(&ch, ch_buf);
+            if (ch.magic != PTDB_CHUNK_MAGIC) break;
             start_time = ch.start_time;
             end_time = ch.end_time;
             payload_size = ch.payload_size;
         }
 
+        if ((off_t)payload_size > valid_db_end - offset - (off_t)ch_size) break;
         if (index_append(idx_fd, start_time, end_time, (uint64_t)offset, false) != 0) return -1;
         if (lseek(db_fd, (off_t)payload_size, SEEK_CUR) == -1) break;
     }

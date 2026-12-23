@@ -313,6 +313,11 @@ int ptdb_flush(PTDB *db)
 
 int ptdb_init_ex(const char *filepath, uint8_t dim, uint8_t time_unit, uint8_t compression_mode)
 {
+    if (!filepath)
+    {
+        log_err("Database filepath is NULL");
+        return PTDB_ERR_IO;
+    }
     if (dim != 2 && dim != 3)
     {
         log_errf("Invalid dimension %u (must be 2 or 3)", dim);
@@ -444,6 +449,7 @@ static void init_writer_config(PTDB *db, const PTDBConfig *config)
 
 PTDB *ptdb_open(const char *filepath, const PTDBConfig *config)
 {
+    if (!filepath) return NULL;
     if (lifecycle_is_store(filepath))
     {
         PTDBStore *store = lifecycle_store_open(filepath, config);
@@ -637,7 +643,7 @@ static int prepare_insert(PTDB *db, uint8_t expected_dim, int64_t timestamp)
     }
     // time window pooling
     bool window_expired = db->buffered_count > 0 &&
-                          (timestamp - db->first_point_timestamp) >= (int64_t)db->config.max_time_window_ms;
+                          ((uint64_t)timestamp - (uint64_t)db->first_point_timestamp) >= (uint64_t)db->config.max_time_window_ms;
     if (window_expired && ptdb_flush(db) != PTDB_OK) return PTDB_ERR_IO;
 
     return PTDB_OK;
@@ -732,7 +738,8 @@ int ptdb_poll(PTDB *db, int64_t current_time)
     if (db->store) return lifecycle_store_poll(db->store, current_time);
     if (db->buffered_count == 0) return PTDB_OK;
 
-    if ((current_time - db->first_point_timestamp) >= (int64_t)db->config.max_time_window_ms)
+    if (current_time >= db->first_point_timestamp &&
+        ((uint64_t)current_time - (uint64_t)db->first_point_timestamp) >= (uint64_t)db->config.max_time_window_ms)
     {
         return (ptdb_flush(db) == PTDB_OK) ? 1 : PTDB_ERR_IO;
     }

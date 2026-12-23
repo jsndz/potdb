@@ -267,7 +267,7 @@ size_t codec_compress_chunk(uint8_t dim, uint16_t count,
         if (out_cap < 12) return 0;
         int64_t t0 = (int64_t)get_le64(in_points + 0);
         int64_t t1 = (int64_t)get_le64(in_points + point_stride);
-        uint64_t prev_delta = (uint64_t)(t1 - t0);
+        uint64_t prev_delta = (uint64_t)t1 - (uint64_t)t0;
         put_le64(out_buf + 4, prev_delta);
 
         BitWriter bw = {
@@ -282,7 +282,7 @@ size_t codec_compress_chunk(uint8_t dim, uint16_t count,
         for (uint16_t i = 2; i < count; i++)
         {
             int64_t cur_ts = (int64_t)get_le64(in_points + ((size_t)i * point_stride));
-            uint64_t delta = (uint64_t)(cur_ts - prev_ts);
+            uint64_t delta = (uint64_t)cur_ts - (uint64_t)prev_ts;
             int64_t dod = (int64_t)(delta - prev_delta);
 
             if (dod == 0)
@@ -363,7 +363,7 @@ int codec_decompress_chunk(uint8_t dim, uint16_t count, int64_t start_time,
     {
         if (ts_bytes < 8) return -1;
         uint64_t prev_delta = get_le64(in_buf + 4);
-        int64_t prev_ts = start_time + (int64_t)prev_delta;
+        int64_t prev_ts = (int64_t)((uint64_t)start_time + prev_delta);
         put_le64(out_points + point_stride, (uint64_t)prev_ts);
 
         BitReader br = {
@@ -417,7 +417,7 @@ int codec_decompress_chunk(uint8_t dim, uint16_t count, int64_t start_time,
             }
 
             uint64_t delta = prev_delta + (uint64_t)dod;
-            int64_t cur_ts = prev_ts + (int64_t)delta;
+            int64_t cur_ts = (int64_t)((uint64_t)prev_ts + delta);
             put_le64(out_points + ((size_t)i * point_stride), (uint64_t)cur_ts);
 
             prev_delta = delta;

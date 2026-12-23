@@ -258,11 +258,11 @@ int main(int argc, char *argv[])
         .sync_mode = sync_mode
     };
 
+    int ret_code = 0;
     if (argc >= 3 && (strcmp(argv[2], "stats") == 0 || strcmp(argv[2], "inspect") == 0))
     {
-        int rc = print_stats(db_filename);
-        free(pos_argv);
-        return rc;
+        ret_code = print_stats(db_filename);
+        goto cleanup;
     }
 
     if (argc >= 3 && strcmp(argv[2], "init") == 0)
@@ -273,33 +273,37 @@ int main(int argc, char *argv[])
         if (argc >= 4 && !parse_u8(argv[3], &dim))
         {
             fprintf(stderr, "Error: Invalid dimension '%s'\n", argv[3]);
-            return 1;
+            ret_code = 1;
+            goto cleanup;
         }
         if (argc >= 5 && !parse_u8(argv[4], &time_unit))
         {
             fprintf(stderr, "Error: Invalid time_unit '%s'\n", argv[4]);
-            return 1;
+            ret_code = 1;
+            goto cleanup;
         }
 
         if (dim != 2 && dim != 3)
         {
             fprintf(stderr, "Error: Dimension must be 2 or 3 (got %u)\n", dim);
-            return 1;
+            ret_code = 1;
+            goto cleanup;
         }
 
         if (ptdb_init(db_filename, dim, time_unit) != 0)
         {
-            return 1;
+            ret_code = 1;
+            goto cleanup;
         }
         printf("Database '%s' initialized successfully (dim: %uD, time_unit: %u).\n",
                db_filename, dim, time_unit);
-        return 0;
+        goto cleanup;
     }
 
     if (argc >= 3 && (strcmp(argv[2], "select") == 0 || strcmp(argv[2], "dump") == 0))
     {
         print_database(db_filename);
-        return 0;
+        goto cleanup;
     }
 
     /* Rewrites a closed database file to merge fragmented tiny chunks into full-sized chunks. */
@@ -308,10 +312,11 @@ int main(int argc, char *argv[])
         if (ptdb_compact(db_filename, NULL) != PTDB_OK)
         {
             fprintf(stderr, "Compaction failed for '%s'.\n", db_filename);
-            return 1;
+            ret_code = 1;
+            goto cleanup;
         }
         printf("Compacted '%s' successfully.\n", db_filename);
-        return 0;
+        goto cleanup;
     }
 
     if (argc >= 3 && strcmp(argv[2], "query") == 0)
@@ -319,7 +324,8 @@ int main(int argc, char *argv[])
         PTDBReader *reader = ptdb_reader_open(db_filename);
         if (!reader)
         {
-            return 1;
+            ret_code = 1;
+            goto cleanup;
         }
         uint8_t dim = ptdb_reader_get_dim(reader);
         ptdb_reader_close(reader);
@@ -329,7 +335,8 @@ int main(int argc, char *argv[])
             if (argc < 9)
             {
                 fprintf(stderr, "Usage: %s %s query <min_time> <max_time> <min_x> <max_x> <min_y> <max_y>\n", argv[0], argv[1]);
-                return 1;
+                ret_code = 1;
+                goto cleanup;
             }
             PTDBQueryRange2D range = {0};
             if (!parse_i64(argv[3], &range.min_time) || !parse_i64(argv[4], &range.max_time) ||
@@ -337,22 +344,24 @@ int main(int argc, char *argv[])
                 !parse_float(argv[7], &range.min_y)  || !parse_float(argv[8], &range.max_y))
             {
                 fprintf(stderr, "Error: Invalid numeric argument in 2D query.\n");
-                return 1;
+                ret_code = 1;
+                goto cleanup;
             }
          
             PTDBReader *qr = ptdb_reader_open(db_filename);
-            if (!qr) return 1;
+            if (!qr) { ret_code = 1; goto cleanup; }
             uint64_t matched = ptdb_query_range_2d(qr, &range, print_cb, NULL);
             ptdb_reader_close(qr);
             printf("Matched points: %lu\n", (unsigned long)matched);
-            return 0;
+            goto cleanup;
         }
         else
         {
             if (argc < 11)
             {
                 fprintf(stderr, "Usage: %s %s query <min_time> <max_time> <min_x> <max_x> <min_y> <max_y> <min_z> <max_z>\n", argv[0], argv[1]);
-                return 1;
+                ret_code = 1;
+                goto cleanup;
             }
             PTDBQueryRange3D range = {0};
             if (!parse_i64(argv[3], &range.min_time) || !parse_i64(argv[4], &range.max_time) ||
@@ -361,15 +370,16 @@ int main(int argc, char *argv[])
                 !parse_float(argv[9], &range.min_z)  || !parse_float(argv[10], &range.max_z))
             {
                 fprintf(stderr, "Error: Invalid numeric argument in 3D query.\n");
-                return 1;
+                ret_code = 1;
+                goto cleanup;
             }
          
             PTDBReader *qr = ptdb_reader_open(db_filename);
-            if (!qr) return 1;
+            if (!qr) { ret_code = 1; goto cleanup; }
             uint64_t matched = ptdb_query_range_3d(qr, &range, print_cb3, NULL);
             ptdb_reader_close(qr);
             printf("Matched points: %lu\n", (unsigned long)matched);
-            return 0;
+            goto cleanup;
         }
     }
 
@@ -378,7 +388,8 @@ int main(int argc, char *argv[])
         PTDB *db = ptdb_open(db_filename, &writer_cfg);
         if (!db)
         {
-            return 1;
+            ret_code = 1;
+            goto cleanup;
         }
 
         uint8_t dim = ptdb_get_dim(db);
@@ -388,7 +399,8 @@ int main(int argc, char *argv[])
             {
                 fprintf(stderr, "Usage: %s %s insert <timestamp> <x> <y>\n", argv[0], argv[1]);
                 ptdb_close(db);
-                return 1;
+                ret_code = 1;
+                goto cleanup;
             }
 
             int64_t timestamp = 0;
@@ -397,13 +409,15 @@ int main(int argc, char *argv[])
             {
                 fprintf(stderr, "Error: Invalid numeric argument in 2D insert.\n");
                 ptdb_close(db);
-                return 1;
+                ret_code = 1;
+                goto cleanup;
             }
 
             if (ptdb_insert_2d(db, timestamp, x, y) != 0)
             {
                 ptdb_close(db);
-                return 1;
+                ret_code = 1;
+                goto cleanup;
             }
             printf("Inserted 2D point (%ld, %.4f, %.4f)\n", (long)timestamp, x, y);
         }
@@ -413,7 +427,8 @@ int main(int argc, char *argv[])
             {
                 fprintf(stderr, "Usage: %s %s insert <timestamp> <x> <y> <z>\n", argv[0], argv[1]);
                 ptdb_close(db);
-                return 1;
+                ret_code = 1;
+                goto cleanup;
             }
 
             int64_t timestamp = 0;
@@ -423,25 +438,28 @@ int main(int argc, char *argv[])
             {
                 fprintf(stderr, "Error: Invalid numeric argument in 3D insert.\n");
                 ptdb_close(db);
-                return 1;
+                ret_code = 1;
+                goto cleanup;
             }
 
             if (ptdb_insert_3d(db, timestamp, x, y, z) != 0)
             {
                 ptdb_close(db);
-                return 1;
+                ret_code = 1;
+                goto cleanup;
             }
             printf("Inserted 3D point (%ld, %.4f, %.4f, %.4f)\n", (long)timestamp, x, y, z);
         }
 
         ptdb_close(db);
-        return 0;
+        goto cleanup;
     }
 
     PTDB *db = ptdb_open(db_filename, &writer_cfg);
     if (!db)
     {
-        return 1;
+        ret_code = 1;
+        goto cleanup;
     }
 
     uint8_t dim = ptdb_get_dim(db);
@@ -496,5 +514,8 @@ int main(int argc, char *argv[])
 
     free(line);
     ptdb_close(db);
-    return 0;
+
+cleanup:
+    free(pos_argv);
+    return ret_code;
 }

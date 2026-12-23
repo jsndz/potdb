@@ -57,7 +57,14 @@ int main(void)
         .min_y = 20.0f, .max_y = 26.0f
     };
 
-    uint64_t matched = ptdb_query_range_2d(db_path, &query, print_point_2d, NULL);
+    PTDBReader *qreader = ptdb_reader_open(db_path);
+    if (!qreader)
+    {
+        fprintf(stderr, "Failed to open database for querying\n");
+        return 1;
+    }
+    uint64_t matched = ptdb_query_range_2d(qreader, &query, print_point_2d, NULL);
+    ptdb_reader_close(qreader);
     printf("   Total matching points: %lu\n\n", (unsigned long)matched);
 
     printf("4. Sequential chunk traversal with PTDBReader...\n");

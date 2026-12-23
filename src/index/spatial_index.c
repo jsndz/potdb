@@ -49,43 +49,46 @@ static int sidx_read_all(int fd, void *buf, size_t count)
     return 0;
 }
 
+static int cmp_center_and_ref(float min_a, float max_a, uint64_t ref_a,
+                              float min_b, float max_b, uint64_t ref_b)
+{
+    double ca = 0.5 * ((double)min_a + (double)max_a);
+    double cb = 0.5 * ((double)min_b + (double)max_b);
+    int nan_a = (ca != ca);
+    int nan_b = (cb != cb);
+    if (nan_a != nan_b) return nan_a ? 1 : -1;
+    if (!nan_a)
+    {
+        if (ca < cb) return -1;
+        if (ca > cb) return 1;
+    }
+    if (ref_a < ref_b) return -1;
+    if (ref_a > ref_b) return 1;
+    return 0;
+}
+
 static int cmp_node_x(const void *a, const void *b)
 {
     const SpatialNode *na = (const SpatialNode *)a;
     const SpatialNode *nb = (const SpatialNode *)b;
-    float ca = 0.5f * (na->min_x + na->max_x);
-    float cb = 0.5f * (nb->min_x + nb->max_x);
-    if (ca < cb) return -1;
-    if (ca > cb) return 1;
-    if (na->ref < nb->ref) return -1;
-    if (na->ref > nb->ref) return 1;
-    return 0;
+    return cmp_center_and_ref(na->min_x, na->max_x, na->ref,
+                              nb->min_x, nb->max_x, nb->ref);
 }
 
 static int cmp_node_y(const void *a, const void *b)
 {
     const SpatialNode *na = (const SpatialNode *)a;
     const SpatialNode *nb = (const SpatialNode *)b;
-    float ca = 0.5f * (na->min_y + na->max_y);
-    float cb = 0.5f * (nb->min_y + nb->max_y);
-    if (ca < cb) return -1;
-    if (ca > cb) return 1;
-    if (na->ref < nb->ref) return -1;
-    if (na->ref > nb->ref) return 1;
-    return 0;
+    return cmp_center_and_ref(na->min_y, na->max_y, na->ref,
+                              nb->min_y, nb->max_y, nb->ref);
 }
 
 static int cmp_node_z(const void *a, const void *b)
 {
     const SpatialNode *na = (const SpatialNode *)a;
     const SpatialNode *nb = (const SpatialNode *)b;
-    float ca = 0.5f * (na->min_z + na->max_z);
-    float cb = 0.5f * (nb->min_z + nb->max_z);
-    if (ca < cb) return -1;
-    if (ca > cb) return 1;
-    if (na->ref < nb->ref) return -1;
-    if (na->ref > nb->ref) return 1;
-    return 0;
+    return cmp_center_and_ref(na->min_z, na->max_z, na->ref,
+                              nb->min_z, nb->max_z, nb->ref);
 }
 
 static int cmp_u64(const void *a, const void *b)
@@ -400,9 +403,8 @@ int spatial_index_load(const char *db_path, SpatialIndex *out)
         return -1;
     }
 
-    off_t expected_size = (off_t)SPATIAL_INDEX_HEADER_SIZE +
-                          ((off_t)out->header.node_count * (off_t)SPATIAL_NODE_SIZE);
-    if (fsize != expected_size)
+    uint64_t remaining = (uint64_t)(fsize - (off_t)SPATIAL_INDEX_HEADER_SIZE);
+    if (remaining != (uint64_t)out->header.node_count * (uint64_t)SPATIAL_NODE_SIZE)
     {
         close(fd);
         return -1;
@@ -462,8 +464,14 @@ size_t spatial_index_query(const SpatialIndex *idx, const SpatialBox *q, uint64_
     uint64_t *offsets = (uint64_t *)malloc(cap * sizeof(uint64_t));
     if (!offsets) return 0;
 
-    uint32_t stack[64];
-    int sp = 0;
+    size_t stack_cap = 64;
+    size_t sp = 0;
+    uint32_t *stack = (uint32_t *)malloc(stack_cap * sizeof(uint32_t));
+    if (!stack)
+    {
+        free(offsets);
+        return 0;
+    }
     stack[sp++] = idx->header.node_count - 1;
 
     while (sp > 0)
@@ -482,6 +490,7 @@ size_t spatial_index_query(const SpatialIndex *idx, const SpatialBox *q, uint64_
                 uint64_t *tmp = (uint64_t *)realloc(offsets, new_cap * sizeof(uint64_t));
                 if (!tmp)
                 {
+                    free(stack);
                     free(offsets);
                     return 0;
                 }
@@ -492,12 +501,27 @@ size_t spatial_index_query(const SpatialIndex *idx, const SpatialBox *q, uint64_
         }
         else
         {
+            if (sp + n->child_count > stack_cap)
+            {
+                size_t new_scap = stack_cap * 2;
+                while (new_scap < sp + n->child_count) new_scap *= 2;
+                uint32_t *stmp = (uint32_t *)realloc(stack, new_scap * sizeof(uint32_t));
+                if (!stmp)
+                {
+                    free(stack);
+                    free(offsets);
+                    return 0;
+                }
+                stack = stmp;
+                stack_cap = new_scap;
+            }
             for (uint32_t i = 0; i < n->child_count; i++)
             {
-                if (sp < 64) stack[sp++] = (uint32_t)n->ref + i;
+                stack[sp++] = (uint32_t)n->ref + i;
             }
         }
     }
+    free(stack);
 
     if (count == 0)
     {

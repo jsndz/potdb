@@ -131,9 +131,8 @@ int lifecycle_manifest_load(const char *dir_path, ManifestHeader *hdr_out, FileE
         return -1;
     }
 
-    off_t expected_size = (off_t)MANIFEST_HEADER_SIZE +
-                          ((off_t)hdr_out->file_count * (off_t)FILE_ENTRY_SIZE);
-    if (fsize != expected_size)
+    uint64_t remaining = (uint64_t)(fsize - (off_t)MANIFEST_HEADER_SIZE);
+    if (remaining != (uint64_t)hdr_out->file_count * (uint64_t)FILE_ENTRY_SIZE)
     {
         close(fd);
         return -1;
@@ -306,13 +305,7 @@ int ptdb_store_init(const char *dir_path, uint8_t dim, uint8_t time_unit, uint8_
 
 static int store_append_active_file(PTDBStore *store, char *path_out, size_t path_sz)
 {
-    uint32_t new_id = store->manifest.next_file_id++;
-    if (lifecycle_file_path(store->dir_path, new_id, path_out, path_sz) != 0 ||
-        ptdb_init_ex(path_out, store->manifest.dim, store->time_unit, store->manifest.compression_mode) != PTDB_OK)
-    {
-        return PTDB_ERR_IO;
-    }
-
+    uint32_t new_id = store->manifest.next_file_id;
     if ((size_t)store->manifest.file_count >= store->entries_cap)
     {
         size_t new_cap = (store->entries_cap == 0) ? 4 : (store->entries_cap * 2);
@@ -322,6 +315,13 @@ static int store_append_active_file(PTDBStore *store, char *path_out, size_t pat
         store->entries_cap = new_cap;
     }
 
+    if (lifecycle_file_path(store->dir_path, new_id, path_out, path_sz) != 0 ||
+        ptdb_init_ex(path_out, store->manifest.dim, store->time_unit, store->manifest.compression_mode) != PTDB_OK)
+    {
+        return PTDB_ERR_IO;
+    }
+
+    store->manifest.next_file_id++;
     size_t new_idx = store->manifest.file_count++;
     store->entries[new_idx] = (FileEntry){
         .file_id = new_id,
@@ -473,7 +473,8 @@ static int maybe_rotate_before_insert(PTDBStore *store, int64_t timestamp)
     if (active->point_count == 0) return PTDB_OK;
 
     bool duration_hit = (store->config.max_file_duration_ms > 0) &&
-                        ((timestamp - active->min_time) >= store->config.max_file_duration_ms);
+                        timestamp >= active->min_time &&
+                        (((uint64_t)timestamp - (uint64_t)active->min_time) >= (uint64_t)store->config.max_file_duration_ms);
 
     bool size_hit = false;
     if (!duration_hit && store->config.max_file_bytes > 0)
@@ -530,8 +531,11 @@ int lifecycle_store_enforce_retention(PTDBStore *store, int64_t reference_time)
 {
     if (!store) return PTDB_ERR_IO;
     if (store->config.retention_ms <= 0) return PTDB_OK;
+    if (store->manifest.file_count == 0 || store->active_idx >= store->manifest.file_count) return PTDB_OK;
 
-    int64_t cutoff = reference_time - store->config.retention_ms;
+    int64_t cutoff = (reference_time < INT64_MIN + store->config.retention_ms)
+                         ? INT64_MIN
+                         : (reference_time - store->config.retention_ms);
     uint32_t keep_count = 0;
     uint32_t active_file_id = store->entries[store->active_idx].file_id;
     bool removed_any = false;

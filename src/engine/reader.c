@@ -42,6 +42,7 @@ struct ptdb_reader {
 
 PTDBReader *ptdb_reader_open(const char *filepath)
 {
+    if (!filepath) return NULL;
     if (lifecycle_is_store(filepath))
     {
         PTDBStoreReader *sr = lifecycle_store_reader_open(filepath);
@@ -112,6 +113,7 @@ PTDBReader *ptdb_reader_open(const char *filepath)
         reader->compression_mode != PTDB_COMPRESS_DOD)
     {
         log_errf("Unsupported compression mode %u in '%s'", reader->compression_mode, filepath);
+        free(reader->filepath);
         free(reader);
         close(fd);
         return NULL;
