@@ -65,6 +65,23 @@ class QueryResultND(
     val values: FloatArray,
 )
 
+data class PotDBStats(
+    val dim: Int,
+    val timeUnit: Int,
+    val compressionMode: Int,
+    val fileBytes: Long,
+    val chunkCount: Long,
+    val pointCount: Long,
+    val minTime: Long,
+    val maxTime: Long,
+    val minX: Float,
+    val maxX: Float,
+    val minY: Float,
+    val maxY: Float,
+    val minZ: Float,
+    val maxZ: Float,
+)
+
 internal object PotDBNative {
     init {
         System.loadLibrary("ptdb_jni")
@@ -89,6 +106,10 @@ internal object PotDBNative {
     external fun nativeInsertBatchND(handle: Long, timestamps: LongArray, valuesFlat: FloatArray, count: Int, dim: Int): Int
     external fun nativeGetWriterDim(handle: Long): Int
     external fun nativeGetReaderDim(handle: Long): Int
+    external fun nativeGetReaderTimeUnit(handle: Long): Int
+    external fun nativeGetReaderCompression(handle: Long): Int
+    external fun nativeReaderStats(handle: Long, outMeta: LongArray, outBounds: FloatArray): Int
+    external fun nativeReaderVerify(handle: Long): Int
     external fun nativeFlush(handle: Long): Int
     external fun nativeCloseWriter(handle: Long): Int
 
@@ -234,6 +255,38 @@ class PotDBReader(filepath: String) : Closeable {
 
     val dim: Int
         get() = if (handle != 0L) PotDBNative.nativeGetReaderDim(handle) else 0
+
+    val timeUnit: Int
+        get() = if (handle != 0L) PotDBNative.nativeGetReaderTimeUnit(handle) else 0
+
+    val compression: Int
+        get() = if (handle != 0L) PotDBNative.nativeGetReaderCompression(handle) else 0
+
+    fun stats(): PotDBStats? {
+        if (handle == 0L) return null
+        val meta = LongArray(8)
+        val bounds = FloatArray(6)
+        if (PotDBNative.nativeReaderStats(handle, meta, bounds) != PotDBConst.OK) return null
+        return PotDBStats(
+            dim = meta[0].toInt(),
+            timeUnit = meta[1].toInt(),
+            compressionMode = meta[2].toInt(),
+            fileBytes = meta[3],
+            chunkCount = meta[4],
+            pointCount = meta[5],
+            minTime = meta[6],
+            maxTime = meta[7],
+            minX = bounds[0],
+            maxX = bounds[1],
+            minY = bounds[2],
+            maxY = bounds[3],
+            minZ = bounds[4],
+            maxZ = bounds[5],
+        )
+    }
+
+    fun verify(): Int =
+        if (handle != 0L) PotDBNative.nativeReaderVerify(handle) else PotDBConst.ERR_IO
 
     fun queryND(range: QueryRange3D, maxPoints: Int = 100_000): QueryResultND {
         val d = dim

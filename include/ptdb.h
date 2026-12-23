@@ -106,6 +106,20 @@ typedef struct {
     float min_z, max_z;
 } PTDBQueryRange3D;
 
+typedef struct {
+    uint8_t  dim;
+    uint8_t  time_unit;
+    uint8_t  compression_mode;
+    uint64_t file_bytes;
+    uint64_t chunk_count;
+    uint64_t point_count;
+    int64_t  min_time;
+    int64_t  max_time;
+    float    min_x, max_x;
+    float    min_y, max_y;
+    float    min_z, max_z;
+} PTDBStats;
+
 typedef void (*ptdb_point_2d_callback)(const Point2D *point, void *user_data);
 typedef void (*ptdb_point_3d_callback)(const Point3D *point, void *user_data);
 typedef void (*ptdb_point_nd_callback)(int64_t timestamp, const float *values, uint8_t dim, void *user_data);
@@ -136,6 +150,10 @@ void ptdb_get_point_3d(const void *points, uint32_t index, Point3D *out);
 void ptdb_get_point_nd(const void *points, uint32_t index, uint8_t dim, int64_t *timestamp_out, float *values_out);
 void ptdb_reader_close(PTDBReader *reader);
 uint8_t ptdb_reader_get_dim(const PTDBReader *reader);
+uint8_t ptdb_reader_get_time_unit(const PTDBReader *reader);
+uint8_t ptdb_reader_get_compression(const PTDBReader *reader);
+int ptdb_reader_stats(PTDBReader *reader, PTDBStats *stats_out);
+int ptdb_reader_verify(PTDBReader *reader);
 
 uint64_t ptdb_query_range_2d(PTDBReader *reader, const PTDBQueryRange2D *range, ptdb_point_2d_callback callback, void *user_data);
 uint64_t ptdb_query_range_3d(PTDBReader *reader, const PTDBQueryRange3D *range, ptdb_point_3d_callback callback, void *user_data);

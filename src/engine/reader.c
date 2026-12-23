@@ -135,6 +135,166 @@ uint8_t ptdb_reader_get_dim(const PTDBReader *reader)
     return reader->store_reader ? lifecycle_store_reader_get_dim(reader->store_reader) : reader->dim;
 }
 
+uint8_t ptdb_reader_get_time_unit(const PTDBReader *reader)
+{
+    if (!reader || reader->store_reader) return 0;
+    return reader->time_unit;
+}
+
+uint8_t ptdb_reader_get_compression(const PTDBReader *reader)
+{
+    if (!reader || reader->store_reader) return 0;
+    return reader->compression_mode;
+}
+
+int ptdb_reader_stats(PTDBReader *reader, PTDBStats *stats_out)
+{
+    if (!reader || !stats_out || reader->store_reader || reader->fd == -1) return PTDB_ERR_IO;
+
+    memset(stats_out, 0, sizeof(*stats_out));
+    stats_out->dim = reader->dim;
+    stats_out->time_unit = reader->time_unit;
+    stats_out->compression_mode = reader->compression_mode;
+
+    off_t saved_pos = lseek(reader->fd, 0, SEEK_CUR);
+    off_t file_end = lseek(reader->fd, 0, SEEK_END);
+    if (file_end < (off_t)FILE_HEADER_SIZE)
+    {
+        if (saved_pos != -1) lseek(reader->fd, saved_pos, SEEK_SET);
+        return PTDB_ERR_IO;
+    }
+    stats_out->file_bytes = (uint64_t)file_end;
+
+    if (lseek(reader->fd, (off_t)FILE_HEADER_SIZE, SEEK_SET) == -1)
+    {
+        if (saved_pos != -1) lseek(reader->fd, saved_pos, SEEK_SET);
+        return PTDB_ERR_IO;
+    }
+
+    uint8_t hdr_buf[CHUNK_HEADER_SIZE];
+    ChunkHeader ch;
+    int status = PTDB_OK;
+
+    while (1)
+    {
+        ssize_t n = read(reader->fd, hdr_buf, CHUNK_HEADER_SIZE);
+        if (n == 0) break;
+        if (n != (ssize_t)CHUNK_HEADER_SIZE)
+        {
+            status = PTDB_ERR_IO;
+            break;
+        }
+
+        deserialize_chunk_header(&ch, hdr_buf);
+        if (ch.magic != PTDB_CHUNK_MAGIC)
+        {
+            status = PTDB_ERR_IO;
+            break;
+        }
+
+        if (stats_out->chunk_count == 0)
+        {
+            stats_out->min_time = ch.start_time;
+            stats_out->max_time = ch.end_time;
+            stats_out->min_x = ch.min_x;
+            stats_out->max_x = ch.max_x;
+            stats_out->min_y = ch.min_y;
+            stats_out->max_y = ch.max_y;
+            stats_out->min_z = ch.min_z;
+            stats_out->max_z = ch.max_z;
+        }
+        else
+        {
+            if (ch.start_time < stats_out->min_time) stats_out->min_time = ch.start_time;
+            if (ch.end_time > stats_out->max_time) stats_out->max_time = ch.end_time;
+            if (ch.min_x < stats_out->min_x) stats_out->min_x = ch.min_x;
+            if (ch.max_x > stats_out->max_x) stats_out->max_x = ch.max_x;
+            if (ch.min_y < stats_out->min_y) stats_out->min_y = ch.min_y;
+            if (ch.max_y > stats_out->max_y) stats_out->max_y = ch.max_y;
+            if (ch.min_z < stats_out->min_z) stats_out->min_z = ch.min_z;
+            if (ch.max_z > stats_out->max_z) stats_out->max_z = ch.max_z;
+        }
+
+        stats_out->chunk_count++;
+        stats_out->point_count += ch.count;
+
+        if (lseek(reader->fd, (off_t)ch.payload_size, SEEK_CUR) == -1)
+        {
+            status = PTDB_ERR_IO;
+            break;
+        }
+    }
+
+    if (saved_pos != -1) lseek(reader->fd, saved_pos, SEEK_SET);
+    return status;
+}
+
+int ptdb_reader_verify(PTDBReader *reader)
+{
+    if (!reader || reader->store_reader || reader->fd == -1) return PTDB_ERR_IO;
+
+    off_t saved_pos = lseek(reader->fd, 0, SEEK_CUR);
+    if (lseek(reader->fd, (off_t)FILE_HEADER_SIZE, SEEK_SET) == -1)
+    {
+        if (saved_pos != -1) lseek(reader->fd, saved_pos, SEEK_SET);
+        return PTDB_ERR_IO;
+    }
+
+    uint8_t hdr_buf[CHUNK_HEADER_SIZE];
+    ChunkHeader ch;
+    uint8_t *payload_buf = NULL;
+    size_t payload_cap = 0;
+    int status = PTDB_OK;
+
+    while (1)
+    {
+        ssize_t n = read(reader->fd, hdr_buf, CHUNK_HEADER_SIZE);
+        if (n == 0) break;
+        if (n != (ssize_t)CHUNK_HEADER_SIZE)
+        {
+            status = PTDB_ERR_IO;
+            break;
+        }
+
+        deserialize_chunk_header(&ch, hdr_buf);
+        if (ch.magic != PTDB_CHUNK_MAGIC)
+        {
+            status = PTDB_ERR_IO;
+            break;
+        }
+
+        if (ch.payload_size > payload_cap)
+        {
+            uint8_t *nb = (uint8_t *)realloc(payload_buf, ch.payload_size);
+            if (!nb)
+            {
+                status = PTDB_ERR_IO;
+                break;
+            }
+            payload_buf = nb;
+            payload_cap = ch.payload_size;
+        }
+
+        if (read(reader->fd, payload_buf, ch.payload_size) != (ssize_t)ch.payload_size)
+        {
+            status = PTDB_ERR_IO;
+            break;
+        }
+
+        uint32_t crc = crc32_update(PTDB_CRC32_INIT, hdr_buf, CHUNK_HEADER_SIZE - 4);
+        crc = crc32_update(crc, payload_buf, ch.payload_size);
+        if ((crc ^ PTDB_CRC32_FINAL_XOR) != ch.checksum)
+        {
+            status = PTDB_ERR_CHECKSUM;
+            break;
+        }
+    }
+
+    free(payload_buf);
+    if (saved_pos != -1) lseek(reader->fd, saved_pos, SEEK_SET);
+    return status;
+}
+
 int ptdb_reader_next_chunk(PTDBReader *reader, void *header_out, void **points_out, uint32_t *count_out)
 {
     if (!reader || reader->store_reader) return PTDB_ERR_IO;

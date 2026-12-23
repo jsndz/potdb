@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.3.0] - 2026-12-24
+
+### Added
+- **Reader inspection & integrity APIs (`include/ptdb.h`, `src/engine/reader.c`):**
+  - `ptdb_reader_get_time_unit()` and `ptdb_reader_get_compression()` metadata accessors.
+  - `ptdb_reader_stats()` (`PTDBStats`) — fast chunk-header-only scan returning file size, chunk/point counts, time range, and overall `x/y/z` MBR without decompressing payloads.
+  - `ptdb_reader_verify()` — full CRC-32 integrity check across all chunks returning `PTDB_OK` or `PTDB_ERR_CHECKSUM`.
+- **Bindings updated:** Exposed `timeUnit`, `compression`, `stats()` (`PotDBStats`), and `verify()` in Android JNI/Kotlin (`bindings/android/`) and `getTimeUnit`, `getCompression`, `getStats`, and `verify` in WASM (`bindings/wasm/`, `Makefile`).
+- **Edge Test 13:** Added tests for empty/compressed stats, metadata accessors, and CRC-32 corruption detection via `ptdb_reader_verify()`.
+
+---
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

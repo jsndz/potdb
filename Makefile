@@ -106,7 +106,7 @@ $(WASM_TARGET): $(WASM_SRCS)
 		-s EXPORT_NAME=createPotDB \
 		-s ENVIRONMENT=web,worker \
 		-s ALLOW_MEMORY_GROWTH=1 \
-		-s EXPORTED_FUNCTIONS=_ptdb_init,_ptdb_init_ex,_ptdb_open,_ptdb_close,_ptdb_get_dim,_ptdb_insert_2d,_ptdb_insert_3d,_ptdb_insert_nd,_ptdb_flush,_ptdb_build_spatial_index,_ptdb_compact,_ptdb_reader_open,_ptdb_reader_close,_ptdb_reader_get_dim,_ptdb_reader_next_chunk,_ptdb_get_point_2d,_ptdb_get_point_3d,_ptdb_get_point_nd,_ptdb_query_range_2d,_ptdb_query_range_3d,_ptdb_query_range_nd,_ptdb_query_buffer_2d,_ptdb_query_buffer_3d,_ptdb_wasm_open,_ptdb_wasm_insert_batch_2d,_ptdb_wasm_insert_batch_3d,_ptdb_wasm_insert_batch_nd,_ptdb_wasm_query_2d,_ptdb_wasm_query_3d,_ptdb_wasm_query_nd,_malloc,_free \
+		-s EXPORTED_FUNCTIONS=_ptdb_init,_ptdb_init_ex,_ptdb_open,_ptdb_close,_ptdb_get_dim,_ptdb_insert_2d,_ptdb_insert_3d,_ptdb_insert_nd,_ptdb_flush,_ptdb_build_spatial_index,_ptdb_compact,_ptdb_reader_open,_ptdb_reader_close,_ptdb_reader_get_dim,_ptdb_reader_get_time_unit,_ptdb_reader_get_compression,_ptdb_reader_stats,_ptdb_reader_verify,_ptdb_reader_next_chunk,_ptdb_get_point_2d,_ptdb_get_point_3d,_ptdb_get_point_nd,_ptdb_query_range_2d,_ptdb_query_range_3d,_ptdb_query_range_nd,_ptdb_query_buffer_2d,_ptdb_query_buffer_3d,_ptdb_wasm_open,_ptdb_wasm_insert_batch_2d,_ptdb_wasm_insert_batch_3d,_ptdb_wasm_insert_batch_nd,_ptdb_wasm_query_2d,_ptdb_wasm_query_3d,_ptdb_wasm_query_nd,_ptdb_wasm_stats,_malloc,_free \
 		-s EXPORTED_RUNTIME_METHODS=ccall,cwrap,FS,HEAPU8,HEAP32,HEAPF32,HEAP64 \
 		-o $@
 

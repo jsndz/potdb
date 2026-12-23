@@ -1117,6 +1117,70 @@ static void test_multichannel_records(void)
     printf("  -> PASSED\n");
 }
 
+static void test_reader_stats_and_verify(void)
+{
+    printf("[Edge Test 13] Reader Metadata, Chunk-Header Stats & Full Verify API...\n");
+    const char *empty_db = "edge_test_stats_empty.db";
+    const char *db_path = "edge_test_stats_comp.db";
+    unlink(empty_db); unlink("edge_test_stats_empty.db.idx");
+    unlink(db_path); unlink("edge_test_stats_comp.db.idx");
+
+    // 1. Empty database stats & verify
+    assert(ptdb_init_ex(empty_db, 2, PTDB_TIME_UNIT_SEC, PTDB_COMPRESS_NONE) == 0);
+    PTDBReader *er = ptdb_reader_open(empty_db);
+    assert(er != NULL);
+    assert(ptdb_reader_get_time_unit(er) == PTDB_TIME_UNIT_SEC);
+    assert(ptdb_reader_get_compression(er) == PTDB_COMPRESS_NONE);
+    PTDBStats es;
+    assert(ptdb_reader_stats(er, &es) == PTDB_OK);
+    assert(es.dim == 2 && es.chunk_count == 0 && es.point_count == 0 && es.file_bytes == FILE_HEADER_SIZE);
+    assert(ptdb_reader_verify(er) == PTDB_OK);
+    ptdb_reader_close(er);
+
+    // 2. Populated 3D compressed database stats & verify
+    assert(ptdb_init_ex(db_path, 3, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_DOD) == 0);
+    PTDBConfig cfg = { .max_points = 20, .max_time_window_ms = 100000, .sync_mode = PTDB_SYNC_NONE };
+    PTDB *w = ptdb_open(db_path, &cfg);
+    assert(w != NULL);
+    for (int i = 0; i < 65; i++)
+    {
+        assert(ptdb_insert_3d(w, 5000 + (int64_t)i * 10, (float)i, (float)(i * 2), 10.0f + (float)i) == 0);
+    }
+    assert(ptdb_close(w) == 0);
+
+    PTDBReader *r = ptdb_reader_open(db_path);
+    assert(r != NULL);
+    assert(ptdb_reader_get_time_unit(r) == PTDB_TIME_UNIT_MS);
+    assert(ptdb_reader_get_compression(r) == PTDB_COMPRESS_DOD);
+
+    PTDBStats st;
+    assert(ptdb_reader_stats(r, &st) == PTDB_OK);
+    assert(st.dim == 3 && st.time_unit == PTDB_TIME_UNIT_MS && st.compression_mode == PTDB_COMPRESS_DOD);
+    assert(st.chunk_count == 4 && st.point_count == 65);
+    assert(st.min_time == 5000 && st.max_time == 5640);
+    assert(fabsf(st.min_x - 0.0f) < 1e-5f && fabsf(st.max_x - 64.0f) < 1e-5f);
+    assert(fabsf(st.min_y - 0.0f) < 1e-5f && fabsf(st.max_y - 128.0f) < 1e-5f);
+    assert(fabsf(st.min_z - 10.0f) < 1e-5f && fabsf(st.max_z - 74.0f) < 1e-5f);
+    assert(ptdb_reader_verify(r) == PTDB_OK);
+
+    // 3. Corrupt a payload byte -> stats still works on headers, verify detects PTDB_ERR_CHECKSUM
+    int fd = open(db_path, O_RDWR);
+    assert(fd != -1);
+    off_t pos = (off_t)FILE_HEADER_SIZE + (off_t)CHUNK_HEADER_SIZE + 1;
+    uint8_t b = 0;
+    assert(pread(fd, &b, 1, pos) == 1);
+    b ^= 0xFF;
+    assert(pwrite(fd, &b, 1, pos) == 1);
+    close(fd);
+
+    assert(ptdb_reader_verify(r) == PTDB_ERR_CHECKSUM);
+    ptdb_reader_close(r);
+
+    unlink(empty_db); unlink("edge_test_stats_empty.db.idx");
+    unlink(db_path); unlink("edge_test_stats_comp.db.idx");
+    printf("  -> PASSED\n");
+}
+
 int main(void)
 {
     printf("==================================================\n");
@@ -1135,6 +1199,7 @@ int main(void)
     test_lifecycle_management();
     test_buffer_query_and_concurrent_tail_scan();
     test_multichannel_records();
+    test_reader_stats_and_verify();
 
     printf("==================================================\n");
     printf("       ALL EDGE-CASE TESTS PASSED SUCCESSFULLY!   \n");

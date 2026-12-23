@@ -519,3 +519,65 @@ Java_com_potdb_PotDBNative_nativeQueryND(JNIEnv *env, jclass clazz,
     (*env)->ReleaseFloatArrayElements(env, out_values_flat_arr, vals, 0);
     return ctx.count;
 }
+
+JNIEXPORT jint JNICALL
+Java_com_potdb_PotDBNative_nativeGetReaderTimeUnit(JNIEnv *env, jclass clazz, jlong handle)
+{
+    (void)env; (void)clazz;
+    PTDBReader *reader = (PTDBReader *)(intptr_t)handle;
+    return reader ? (jint)ptdb_reader_get_time_unit(reader) : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_potdb_PotDBNative_nativeGetReaderCompression(JNIEnv *env, jclass clazz, jlong handle)
+{
+    (void)env; (void)clazz;
+    PTDBReader *reader = (PTDBReader *)(intptr_t)handle;
+    return reader ? (jint)ptdb_reader_get_compression(reader) : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_potdb_PotDBNative_nativeReaderStats(JNIEnv *env, jclass clazz, jlong handle,
+                                             jlongArray out_meta_arr,
+                                             jfloatArray out_bounds_arr)
+{
+    (void)clazz;
+    PTDBReader *reader = (PTDBReader *)(intptr_t)handle;
+    if (!reader || !out_meta_arr || !out_bounds_arr) return PTDB_ERR_IO;
+    if ((*env)->GetArrayLength(env, out_meta_arr) < 8 ||
+        (*env)->GetArrayLength(env, out_bounds_arr) < 6)
+    {
+        return PTDB_ERR_IO;
+    }
+
+    PTDBStats s;
+    int rc = ptdb_reader_stats(reader, &s);
+    if (rc != PTDB_OK) return (jint)rc;
+
+    jlong meta[8] = {
+        (jlong)s.dim,
+        (jlong)s.time_unit,
+        (jlong)s.compression_mode,
+        (jlong)s.file_bytes,
+        (jlong)s.chunk_count,
+        (jlong)s.point_count,
+        (jlong)s.min_time,
+        (jlong)s.max_time
+    };
+    jfloat bounds[6] = {
+        (jfloat)s.min_x, (jfloat)s.max_x,
+        (jfloat)s.min_y, (jfloat)s.max_y,
+        (jfloat)s.min_z, (jfloat)s.max_z
+    };
+    (*env)->SetLongArrayRegion(env, out_meta_arr, 0, 8, meta);
+    (*env)->SetFloatArrayRegion(env, out_bounds_arr, 0, 6, bounds);
+    return PTDB_OK;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_potdb_PotDBNative_nativeReaderVerify(JNIEnv *env, jclass clazz, jlong handle)
+{
+    (void)env; (void)clazz;
+    PTDBReader *reader = (PTDBReader *)(intptr_t)handle;
+    return reader ? (jint)ptdb_reader_verify(reader) : PTDB_ERR_IO;
+}

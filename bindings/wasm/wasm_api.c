@@ -228,3 +228,28 @@ uint32_t ptdb_wasm_query_nd(PTDBReader *reader,
     ptdb_query_range_nd(reader, &range, wasm_query_nd_cb, &ctx);
     return ctx.count;
 }
+
+int ptdb_wasm_stats(PTDBReader *reader, int64_t *out_meta, float *out_bounds)
+{
+    if (!reader || !out_meta || !out_bounds) return PTDB_ERR_IO;
+    PTDBStats s;
+    int rc = ptdb_reader_stats(reader, &s);
+    if (rc != PTDB_OK) return rc;
+
+    out_meta[0] = (int64_t)s.dim;
+    out_meta[1] = (int64_t)s.time_unit;
+    out_meta[2] = (int64_t)s.compression_mode;
+    out_meta[3] = (int64_t)s.file_bytes;
+    out_meta[4] = (int64_t)s.chunk_count;
+    out_meta[5] = (int64_t)s.point_count;
+    out_meta[6] = s.min_time;
+    out_meta[7] = s.max_time;
+
+    out_bounds[0] = s.min_x;
+    out_bounds[1] = s.max_x;
+    out_bounds[2] = s.min_y;
+    out_bounds[3] = s.max_y;
+    out_bounds[4] = s.min_z;
+    out_bounds[5] = s.max_z;
+    return PTDB_OK;
+}

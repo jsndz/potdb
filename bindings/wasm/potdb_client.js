@@ -205,6 +205,48 @@ export class PotDBClient {
     this.mod._ptdb_reader_close(reader);
   }
 
+  getTimeUnit(reader) {
+    return this.mod._ptdb_reader_get_time_unit(reader);
+  }
+
+  getCompression(reader) {
+    return this.mod._ptdb_reader_get_compression(reader);
+  }
+
+  verify(reader) {
+    return this.mod._ptdb_reader_verify(reader);
+  }
+
+  getStats(reader) {
+    const metaPtr = this.mod._malloc(8 * 8);
+    const boundsPtr = this.mod._malloc(6 * 4);
+    try {
+      const rc = this.mod._ptdb_wasm_stats(reader, metaPtr, boundsPtr);
+      if (rc !== 0) return null;
+      const meta = this.mod.HEAP64.subarray(metaPtr >> 3, (metaPtr >> 3) + 8);
+      const b = this.mod.HEAPF32.subarray(boundsPtr >> 2, (boundsPtr >> 2) + 6);
+      return {
+        dim: Number(meta[0]),
+        timeUnit: Number(meta[1]),
+        compressionMode: Number(meta[2]),
+        fileBytes: Number(meta[3]),
+        chunkCount: Number(meta[4]),
+        pointCount: Number(meta[5]),
+        minTime: meta[6],
+        maxTime: meta[7],
+        minX: b[0],
+        maxX: b[1],
+        minY: b[2],
+        maxY: b[3],
+        minZ: b[4],
+        maxZ: b[5],
+      };
+    } finally {
+      this.mod._free(metaPtr);
+      this.mod._free(boundsPtr);
+    }
+  }
+
   queryBox2D(reader, range, maxPoints = 100000) {
     const tPtr = this.mod._malloc(maxPoints * 8);
     const xPtr = this.mod._malloc(maxPoints * 4);
