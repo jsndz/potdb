@@ -125,7 +125,7 @@ int lifecycle_manifest_load(const char *dir_path, ManifestHeader *hdr_out, FileE
 
     deserialize_manifest_header(hdr_out, raw_hdr);
     if (hdr_out->magic != PTDB_MANIFEST_MAGIC || hdr_out->version != PTDB_MANIFEST_VERSION ||
-        (hdr_out->dim != 2 && hdr_out->dim != 3))
+        hdr_out->dim < 2 || hdr_out->dim > PTDB_MAX_CHANNELS)
     {
         close(fd);
         return -1;
@@ -259,7 +259,7 @@ static bool should_compact_file(const char *path, const FileEntry *entry,
 
 int ptdb_store_init(const char *dir_path, uint8_t dim, uint8_t time_unit, uint8_t compression_mode)
 {
-    if (!dir_path || (dim != 2 && dim != 3)) return PTDB_ERR_IO;
+    if (!dir_path || dim < 2 || dim > PTDB_MAX_CHANNELS) return PTDB_ERR_IO;
     if (compression_mode != PTDB_COMPRESS_NONE && compression_mode != PTDB_COMPRESS_DOD)
     {
         return PTDB_ERR_IO;
@@ -492,9 +492,9 @@ static int maybe_rotate_before_insert(PTDBStore *store, int64_t timestamp)
     return (duration_hit || size_hit) ? store_rotate_file(store, timestamp) : PTDB_OK;
 }
 
-int lifecycle_store_insert(PTDBStore *store, uint8_t expected_dim, int64_t timestamp, float x, float y, float z)
+int lifecycle_store_insert_nd(PTDBStore *store, uint8_t expected_dim, int64_t timestamp, const float *values)
 {
-    if (!store || !store->active_writer) return PTDB_ERR_IO;
+    if (!store || !store->active_writer || !values) return PTDB_ERR_IO;
     if (store->manifest.dim != expected_dim)
     {
         log_errf("Schema mismatch. Database is %uD, cannot insert %uD point.",
@@ -503,9 +503,7 @@ int lifecycle_store_insert(PTDBStore *store, uint8_t expected_dim, int64_t times
     }
     if (maybe_rotate_before_insert(store, timestamp) != PTDB_OK) return PTDB_ERR_IO;
 
-    int rc = (expected_dim == 2)
-                 ? ptdb_insert_2d(store->active_writer, timestamp, x, y)
-                 : ptdb_insert_3d(store->active_writer, timestamp, x, y, z);
+    int rc = ptdb_insert_nd(store->active_writer, timestamp, values, expected_dim);
     if (rc != PTDB_OK) return rc;
 
     FileEntry *active = &store->entries[store->active_idx];
@@ -513,6 +511,12 @@ int lifecycle_store_insert(PTDBStore *store, uint8_t expected_dim, int64_t times
     if (active->point_count == 0 || timestamp > active->max_time) active->max_time = timestamp;
     active->point_count++;
     return PTDB_OK;
+}
+
+int lifecycle_store_insert(PTDBStore *store, uint8_t expected_dim, int64_t timestamp, float x, float y, float z)
+{
+    float vals[3] = {x, y, z};
+    return lifecycle_store_insert_nd(store, expected_dim, timestamp, vals);
 }
 
 int lifecycle_store_flush(PTDBStore *store)
@@ -705,9 +709,11 @@ static uint64_t store_query_common(PTDBStoreReader *sr, uint8_t expected_dim,
                                    int64_t min_time, int64_t max_time,
                                    const PTDBQueryRange2D *r2, const PTDBQueryRange3D *r3,
                                    ptdb_point_2d_callback cb2, ptdb_point_3d_callback cb3,
+                                   ptdb_point_nd_callback cbn,
                                    void *user_data)
 {
-    if (!sr || !refresh_store_manifest(sr) || sr->manifest.dim != expected_dim) return 0;
+    if (!sr || !refresh_store_manifest(sr)) return 0;
+    if (!cbn && sr->manifest.dim != expected_dim) return 0;
 
     uint64_t total = 0;
     for (uint32_t i = 0; i < sr->manifest.file_count; i++)
@@ -718,9 +724,12 @@ static uint64_t store_query_common(PTDBStoreReader *sr, uint8_t expected_dim,
 
         PTDBReader *r = get_cached_file_reader(sr, e->file_id);
         if (!r) continue;
-        total += (expected_dim == 2)
-                     ? ptdb_query_range_2d(r, r2, cb2, user_data)
-                     : ptdb_query_range_3d(r, r3, cb3, user_data);
+        if (cbn)
+            total += ptdb_query_range_nd(r, r3, cbn, user_data);
+        else if (expected_dim == 2)
+            total += ptdb_query_range_2d(r, r2, cb2, user_data);
+        else
+            total += ptdb_query_range_3d(r, r3, cb3, user_data);
     }
     return total;
 }
@@ -729,14 +738,21 @@ uint64_t lifecycle_store_query_2d(PTDBStoreReader *sr, const PTDBQueryRange2D *r
                                   ptdb_point_2d_callback cb, void *user_data)
 {
     if (!range || !cb) return 0;
-    return store_query_common(sr, 2, range->min_time, range->max_time, range, NULL, cb, NULL, user_data);
+    return store_query_common(sr, 2, range->min_time, range->max_time, range, NULL, cb, NULL, NULL, user_data);
 }
 
 uint64_t lifecycle_store_query_3d(PTDBStoreReader *sr, const PTDBQueryRange3D *range,
                                   ptdb_point_3d_callback cb, void *user_data)
 {
     if (!range || !cb) return 0;
-    return store_query_common(sr, 3, range->min_time, range->max_time, NULL, range, NULL, cb, user_data);
+    return store_query_common(sr, 3, range->min_time, range->max_time, NULL, range, NULL, cb, NULL, user_data);
+}
+
+uint64_t lifecycle_store_query_nd(PTDBStoreReader *sr, const PTDBQueryRange3D *range,
+                                  ptdb_point_nd_callback cb, void *user_data)
+{
+    if (!sr || !range || !cb) return 0;
+    return store_query_common(sr, sr->manifest.dim, range->min_time, range->max_time, NULL, range, NULL, NULL, cb, user_data);
 }
 
 void lifecycle_store_reader_close(PTDBStoreReader *sr)

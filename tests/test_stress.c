@@ -49,7 +49,7 @@ static void test_million_points_2d(void)
     PTDBReader *reader = ptdb_reader_open(STRESS_DB_2D);
     assert(reader != NULL);
 
-    ChunkHeader2D ch;
+    ChunkHeader ch;
     void *pts = NULL;
     uint32_t count = 0;
     uint32_t total_chunks = 0;
@@ -121,7 +121,7 @@ static void test_million_points_3d(void)
     PTDBReader *reader = ptdb_reader_open(STRESS_DB_3D);
     assert(reader != NULL);
 
-    ChunkHeader3D ch;
+    ChunkHeader ch;
     void *pts = NULL;
     uint32_t count = 0;
     uint32_t total_chunks = 0;
@@ -185,7 +185,7 @@ static void test_multi_session_append(void)
     PTDBReader *reader = ptdb_reader_open(STRESS_DB_MULTI);
     assert(reader != NULL);
 
-    ChunkHeader2D ch;
+    ChunkHeader ch;
     void *pts = NULL;
     uint32_t count = 0;
     uint32_t total_points = 0;

@@ -10,17 +10,18 @@
   </p>
 </div>
 
-**potDB** is a lightweight, append-only spatial time-series storage engine written in standard POSIX C99. It is designed for recording, streaming, and querying high-frequency 2D and 3D telemetry:
+**potDB** is a lightweight, append-only spatial time-series storage engine written in standard POSIX C99. It is designed for recording, streaming, and querying high-frequency 2D, 3D, and multi-channel telemetry (up to **32 channels**, `PTDB_VERSION = 2`):
 
 ```text
-timestamp -> (x, y)  or  (x, y, z)
+timestamp -> (x, y)  |  (x, y, z)  |  (v[0], v[1], ..., v[dim - 1])   (2 <= dim <= 32)
 ```
 
 ---
 
 ## Key Features
 
-- **Chunked Append-Only Architecture**: Coordinates accumulate in an in-memory buffer and flush sequentially as immutable chunks. No in-place overwrites, eliminating lock contention and file fragmentation.
+- **Multi-Channel Schema (`v2`, 2..32 Channels)**: Unified 52-byte `ChunkHeader` supports 2D, 3D, and up to `PTDB_MAX_CHANNELS` (32) float channels per timestamp. The first 3 channels (`x, y, z`) are spatially indexed while extra channels are stored and compressed alongside them.
+- **Chunked Append-Only Architecture**: Samples accumulate in an in-memory buffer and flush sequentially as immutable chunks. No in-place overwrites, eliminating lock contention and file fragmentation.
 - **Strict Byte-Level Serialization**: Little-endian encoders and decoders prevent unaligned memory faults (`SIGBUS`) and ensure cross-platform portability across ARM and x86.
 - **Configurable Durability Modes**:
   - `PTDB_SYNC_ALWAYS` *(Default)*: Calls `fsync()` on every chunk flush for maximum durability.
@@ -91,12 +92,14 @@ make clean
 ## CLI Usage
 
 ```bash
-# Initialize a 2D or 3D database
+# Initialize a 2D, 3D, or multi-channel (2..32) database
 ./potdb positions_2d.db init 2
 ./potdb positions_3d.db init 3
+./potdb imu_6ch.db init 6
 
 # Insert a point (optional --sync=always|periodic|none)
 ./potdb positions_2d.db --sync=periodic insert 1700000000 12.34 56.78
+./potdb imu_6ch.db insert 1700000000 1.0 2.0 3.0 0.1 0.2 0.3
 
 # Stream points from stdin
 cat << 'EOF' | ./potdb positions_2d.db
@@ -157,7 +160,8 @@ int main(void) {
 Prebuilt artifacts are automatically built and attached to **GitHub Releases** on every `v*` tag:
 
 - **Android (Kotlin / JNI)** — `potdb-android-<version>.aar` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, 16 KB page-size aligned for Android 15+). See [`bindings/android/README.md`](bindings/android/README.md).
-- **Web (WebAssembly)** — `potdb-wasm-<version>.tar.gz` (`@potdb/wasm`, ~59 KB `.wasm`, ES-module loader with `IDBFS` persistence). See [`bindings/wasm/potdb_client.js`](bindings/wasm/potdb_client.js).
+- **Web (WebAssembly)** — `potdb-wasm-<version>.tar.gz` (`@potdb/wasm`, ~59 KB `.wasm`, ES-module loader with `IDBFS` persistence). See [`wasm.md`](wasm.md) and [`bindings/wasm/potdb_client.js`](bindings/wasm/potdb_client.js).
+- **Architecture & Channels (`v2`)** — See [`explain.md`](explain.md) for the module-by-module walkthrough.
 
 ---
 

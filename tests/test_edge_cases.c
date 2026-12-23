@@ -5,6 +5,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <string.h>
+#include <math.h>
 
 #define EDGE_DB_2D "edge_test_2d.db"
 #define EDGE_DB_3D "edge_test_3d.db"
@@ -37,7 +39,7 @@ static void test_timestamp_edges(void)
     PTDBReader *reader = ptdb_reader_open(EDGE_DB_2D);
     assert(reader != NULL);
 
-    ChunkHeader2D ch;
+    ChunkHeader ch;
     void *points = NULL;
     uint32_t count = 0;
     uint32_t total_points = 0;
@@ -83,7 +85,7 @@ static void test_coordinate_edges(void)
     PTDBReader *reader = ptdb_reader_open(EDGE_DB_2D);
     assert(reader != NULL);
 
-    ChunkHeader2D ch1, ch2, ch3;
+    ChunkHeader ch1, ch2, ch3;
     void *pts = NULL;
     uint32_t cnt = 0;
 
@@ -131,7 +133,7 @@ static void test_buffer_and_config_edges(void)
     PTDBReader *reader = ptdb_reader_open(EDGE_DB_2D);
     assert(reader != NULL);
 
-    ChunkHeader2D ch;
+    ChunkHeader ch;
     void *pts = NULL;
     uint32_t cnt = 0;
     int chunk_count = 0;
@@ -222,7 +224,7 @@ static void test_corrupted_and_malformed_files(void)
 
     PTDBReader *reader = ptdb_reader_open(EDGE_DB_CORRUPT);
     assert(reader != NULL);
-    ChunkHeader2D ch;
+    ChunkHeader ch;
     void *pts = NULL;
     uint32_t cnt = 0;
     assert(ptdb_reader_next_chunk(reader, &ch, &pts, &cnt) == 0);
@@ -255,7 +257,7 @@ static void test_corrupted_and_malformed_files(void)
     }
     assert(ptdb_close(db) == 0);
 
-    assert(truncate(EDGE_DB_CORRUPT, FILE_HEADER_SIZE + CHUNK_HEADER_2D_SIZE + 20) == 0);
+    assert(truncate(EDGE_DB_CORRUPT, FILE_HEADER_SIZE + CHUNK_HEADER_SIZE + 20) == 0);
     reader = ptdb_reader_open(EDGE_DB_CORRUPT);
     assert(reader != NULL);
     assert(ptdb_reader_next_chunk(reader, &ch, &pts, &cnt) == -1);
@@ -274,7 +276,7 @@ static void test_corrupted_and_malformed_files(void)
     fd = open(EDGE_DB_CORRUPT, O_RDWR);
     assert(fd != -1);
     uint32_t bad_payload = 999999;
-    assert(lseek(fd, FILE_HEADER_SIZE + 36, SEEK_SET) == FILE_HEADER_SIZE + 36);
+    assert(lseek(fd, FILE_HEADER_SIZE + 44, SEEK_SET) == FILE_HEADER_SIZE + 44);
     assert(write(fd, &bad_payload, 4) == 4);
     close(fd);
 
@@ -338,7 +340,7 @@ static void test_report_issue_fixes(void)
     // Reader should seamlessly read all 3 chunks with zero errors!
     PTDBReader *reader = ptdb_reader_open(test_db);
     assert(reader != NULL);
-    ChunkHeader2D ch;
+    ChunkHeader ch;
     void *pts = NULL;
     uint32_t cnt = 0;
     int chunks_read = 0;
@@ -538,7 +540,7 @@ static void test_dod_compression(void)
     // Verify every single point roundtrips bit-for-bit via PTDBReader
     PTDBReader *reader = ptdb_reader_open(comp_db);
     assert(reader != NULL);
-    ChunkHeader2D ch;
+    ChunkHeader ch;
     void *pts = NULL;
     uint32_t cnt = 0;
     int idx = 0;
@@ -584,7 +586,7 @@ static void test_dod_compression(void)
 
     PTDBReader *r3 = ptdb_reader_open(comp_db3);
     assert(r3 != NULL);
-    ChunkHeader3D ch3;
+    ChunkHeader ch3;
     assert(ptdb_reader_next_chunk(r3, &ch3, &pts, &cnt) == 1);
     assert(cnt == 50);
     Point3D p3;
@@ -975,6 +977,146 @@ static void test_buffer_query_and_concurrent_tail_scan(void)
     printf("  -> PASSED\n");
 }
 
+typedef struct {
+    uint64_t count;
+    int64_t last_ts;
+    uint8_t last_dim;
+    float last_vals[PTDB_MAX_CHANNELS];
+} EdgeNDCtx;
+
+static void edge_count_nd(int64_t timestamp, const float *values, uint8_t dim, void *ud)
+{
+    EdgeNDCtx *ctx = (EdgeNDCtx *)ud;
+    ctx->count++;
+    ctx->last_ts = timestamp;
+    ctx->last_dim = dim;
+    memcpy(ctx->last_vals, values, (size_t)dim * sizeof(float));
+}
+
+static void test_multichannel_records(void)
+{
+    printf("[Edge Test 12] Multi-Channel Records (6ch IMU, 7ch 6DoF Pose, Compaction & v1 Rejection)...\n");
+    const char *pose_db = "edge_test_pose7.db";
+    const char *imu_db = "edge_test_imu6.db";
+    const char *v1_db = "edge_test_v1.db";
+    unlink(pose_db); unlink("edge_test_pose7.db.idx"); unlink("edge_test_pose7.db.sidx");
+    unlink(imu_db); unlink("edge_test_imu6.db.idx"); unlink("edge_test_imu6.db.sidx");
+    unlink(v1_db);
+
+    // 1. Invalid dim bounds
+    assert(ptdb_init_ex(pose_db, 1, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_DOD) == PTDB_ERR_IO);
+    assert(ptdb_init_ex(pose_db, PTDB_MAX_CHANNELS + 1, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_DOD) == PTDB_ERR_IO);
+
+    // 2. 7-channel 6DoF Pose with DoD+XOR compression + spatial index
+    assert(ptdb_init_ex(pose_db, 7, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_DOD) == PTDB_OK);
+    PTDBConfig cfg = {
+        .max_points = 50,
+        .max_time_window_ms = 5000,
+        .sync_mode = PTDB_SYNC_NONE,
+        .enable_spatial_index = true
+    };
+    PTDB *db = ptdb_open(pose_db, &cfg);
+    assert(db != NULL && ptdb_get_dim(db) == 7);
+
+    // Mismatched dim insert rejected
+    float wrong6[6] = {0};
+    assert(ptdb_insert_nd(db, 1000, wrong6, 6) == PTDB_ERR_IO);
+
+    for (int i = 0; i < 120; i++)
+    {
+        float pose[7] = {
+            (float)i * 0.5f, (float)i * 0.25f, (float)i * 0.1f,
+            0.0f, (float)i * 0.01f, 0.0f, 1.0f - (float)i * 0.001f
+        };
+        assert(ptdb_insert_nd(db, 1000 + (int64_t)i * 16, pose, 7) == PTDB_OK);
+    }
+    assert(ptdb_close(db) == PTDB_OK);
+
+    // Verify exact roundtrip via sequential reader
+    PTDBReader *r = ptdb_reader_open(pose_db);
+    assert(r != NULL && ptdb_reader_get_dim(r) == 7);
+    ChunkHeader ch;
+    void *pts = NULL;
+    uint32_t cnt = 0, total = 0;
+    float out_vals[7];
+    while (ptdb_reader_next_chunk(r, &ch, &pts, &cnt) == 1)
+    {
+        for (uint32_t i = 0; i < cnt; i++)
+        {
+            int64_t ts = 0;
+            ptdb_get_point_nd(pts, i, 7, &ts, out_vals);
+            assert(ts == 1000 + (int64_t)total * 16);
+            assert(fabsf(out_vals[0] - (float)total * 0.5f) < 1e-5f);
+            assert(fabsf(out_vals[4] - (float)total * 0.01f) < 1e-5f);
+            assert(fabsf(out_vals[6] - (1.0f - (float)total * 0.001f)) < 1e-5f);
+            total++;
+        }
+    }
+    assert(total == 120);
+
+    // Verify spatial/time range query on channels 0..2
+    PTDBQueryRange3D qr = {
+        .min_time = 1000, .max_time = 10000,
+        .min_x = 10.0f, .max_x = 14.5f,
+        .min_y = 0.0f, .max_y = 100.0f,
+        .min_z = 0.0f, .max_z = 100.0f
+    };
+    EdgeNDCtx ctx = {0};
+    assert(ptdb_query_range_nd(r, &qr, edge_count_nd, &ctx) == 10);
+    assert(ctx.count == 10 && ctx.last_dim == 7);
+    assert(fabsf(ctx.last_vals[0] - 14.5f) < 1e-5f);
+    ptdb_reader_close(r);
+
+    // Compaction preserves all 7 channels
+    assert(ptdb_compact(pose_db, &cfg) == PTDB_OK);
+    r = ptdb_reader_open(pose_db);
+    assert(r != NULL);
+    PTDBQueryRange3D qr_all = {
+        .min_time = 0, .max_time = INT64_MAX,
+        .min_x = -1000.0f, .max_x = 1000.0f,
+        .min_y = -1000.0f, .max_y = 1000.0f,
+        .min_z = -1000.0f, .max_z = 1000.0f
+    };
+    memset(&ctx, 0, sizeof(ctx));
+    assert(ptdb_query_range_nd(r, &qr_all, edge_count_nd, &ctx) == 120);
+    ptdb_reader_close(r);
+
+    // 3. 6-channel raw IMU (uncompressed)
+    assert(ptdb_init_ex(imu_db, 6, PTDB_TIME_UNIT_MS, PTDB_COMPRESS_NONE) == PTDB_OK);
+    db = ptdb_open(imu_db, &cfg);
+    assert(db != NULL && ptdb_get_dim(db) == 6);
+    for (int i = 0; i < 60; i++)
+    {
+        float imu[6] = {
+            (float)i * 0.1f, -0.5f, 9.81f,
+            0.01f * (float)i, -0.02f * (float)i, 0.03f * (float)i
+        };
+        assert(ptdb_insert_nd(db, 2000 + (int64_t)i * 5, imu, 6) == PTDB_OK);
+    }
+    assert(ptdb_close(db) == PTDB_OK);
+    r = ptdb_reader_open(imu_db);
+    assert(r != NULL);
+    memset(&ctx, 0, sizeof(ctx));
+    assert(ptdb_query_range_nd(r, &qr_all, edge_count_nd, &ctx) == 60);
+    assert(ctx.last_dim == 6 && fabsf(ctx.last_vals[2] - 9.81f) < 1e-5f);
+    assert(fabsf(ctx.last_vals[5] - 0.03f * 59.0f) < 1e-5f);
+    ptdb_reader_close(r);
+
+    // 4. Reject old v1 file header cleanly
+    int vfd = open(v1_db, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    assert(vfd != -1);
+    FileHeader old_fh = { .magic = PTDB_FILE_MAGIC, .version = 1, .dim = 2, .time_unit = PTDB_TIME_UNIT_MS, .reserved = 0 };
+    assert(write(vfd, &old_fh, sizeof(old_fh)) == (ssize_t)sizeof(old_fh));
+    close(vfd);
+    assert(ptdb_open(v1_db, NULL) == NULL);
+    assert(ptdb_reader_open(v1_db) == NULL);
+
+    unlink(pose_db); unlink("edge_test_pose7.db.idx"); unlink("edge_test_pose7.db.sidx");
+    unlink(imu_db); unlink("edge_test_imu6.db.idx"); unlink("edge_test_imu6.db.sidx");
+    unlink(v1_db);
+    printf("  -> PASSED\n");
+}
+
 int main(void)
 {
     printf("==================================================\n");
@@ -992,6 +1134,7 @@ int main(void)
     test_spatial_index();
     test_lifecycle_management();
     test_buffer_query_and_concurrent_tail_scan();
+    test_multichannel_records();
 
     printf("==================================================\n");
     printf("       ALL EDGE-CASE TESTS PASSED SUCCESSFULLY!   \n");

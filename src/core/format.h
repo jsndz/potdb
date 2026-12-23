@@ -77,6 +77,13 @@ typedef struct {
 
 uint32_t crc32_update(uint32_t crc, const void *data, size_t length);
 
+static inline size_t ptdb_point_stride(uint8_t dim)
+{
+    if (dim == 2) return sizeof(Point2D);
+    if (dim == 3) return sizeof(Point3D);
+    return 8 + ((size_t)dim * 4);
+}
+
 static inline void put_le16(uint8_t *dst, uint16_t val)
 {
     dst[0] = (uint8_t)(val & 0xFF);
@@ -162,35 +169,7 @@ static inline void deserialize_file_header(FileHeader *h, const uint8_t *src)
     h->reserved  = get_le64(src + 8);
 }
 
-static inline void serialize_chunk_header_2d(uint8_t *dst, const ChunkHeader2D *h)
-{
-    put_le16(dst + 0,  h->magic);
-    put_le16(dst + 2,  h->count);
-    put_le64(dst + 4,  (uint64_t)h->start_time);
-    put_le64(dst + 12, (uint64_t)h->end_time);
-    put_le_float(dst + 20, h->min_x);
-    put_le_float(dst + 24, h->max_x);
-    put_le_float(dst + 28, h->min_y);
-    put_le_float(dst + 32, h->max_y);
-    put_le32(dst + 36, h->payload_size);
-    put_le32(dst + 40, h->checksum);
-}
-
-static inline void deserialize_chunk_header_2d(ChunkHeader2D *h, const uint8_t *src)
-{
-    h->magic        = get_le16(src + 0);
-    h->count        = get_le16(src + 2);
-    h->start_time   = (int64_t)get_le64(src + 4);
-    h->end_time     = (int64_t)get_le64(src + 12);
-    h->min_x        = get_le_float(src + 20);
-    h->max_x        = get_le_float(src + 24);
-    h->min_y        = get_le_float(src + 28);
-    h->max_y        = get_le_float(src + 32);
-    h->payload_size = get_le32(src + 36);
-    h->checksum     = get_le32(src + 40);
-}
-
-static inline void serialize_chunk_header_3d(uint8_t *dst, const ChunkHeader3D *h)
+static inline void serialize_chunk_header(uint8_t *dst, const ChunkHeader *h)
 {
     put_le16(dst + 0,  h->magic);
     put_le16(dst + 2,  h->count);
@@ -206,7 +185,7 @@ static inline void serialize_chunk_header_3d(uint8_t *dst, const ChunkHeader3D *
     put_le32(dst + 48, h->checksum);
 }
 
-static inline void deserialize_chunk_header_3d(ChunkHeader3D *h, const uint8_t *src)
+static inline void deserialize_chunk_header(ChunkHeader *h, const uint8_t *src)
 {
     h->magic        = get_le16(src + 0);
     h->count        = get_le16(src + 2);

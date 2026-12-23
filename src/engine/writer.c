@@ -92,34 +92,18 @@ static int validate_next_chunk(PTDB *db, off_t *chunk_end_out, int64_t *end_time
     off_t chunk_start = lseek(db->fd, 0, SEEK_CUR);
     if (chunk_start == -1) return 0;
 
-    uint8_t hdr_buf[64];
-    ssize_t h_read = read(db->fd, hdr_buf, db->chunk_header_size);
-    if (h_read != (ssize_t)db->chunk_header_size) return 0;
-    if (get_le16(hdr_buf + 0) != PTDB_CHUNK_MAGIC) return 0;
+    uint8_t hdr_buf[CHUNK_HEADER_SIZE];
+    ssize_t h_read = read(db->fd, hdr_buf, CHUNK_HEADER_SIZE);
+    if (h_read != (ssize_t)CHUNK_HEADER_SIZE) return 0;
 
-    uint16_t count;
-    int64_t end_time;
-    uint32_t payload_size;
-    uint32_t checksum;
+    ChunkHeader ch;
+    deserialize_chunk_header(&ch, hdr_buf);
+    if (ch.magic != PTDB_CHUNK_MAGIC) return 0;
 
-    if (db->dim == 2)
-    {
-        ChunkHeader2D ch;
-        deserialize_chunk_header_2d(&ch, hdr_buf);
-        count = ch.count;
-        end_time = ch.end_time;
-        payload_size = ch.payload_size;
-        checksum = ch.checksum;
-    }
-    else
-    {
-        ChunkHeader3D ch;
-        deserialize_chunk_header_3d(&ch, hdr_buf);
-        count = ch.count;
-        end_time = ch.end_time;
-        payload_size = ch.payload_size;
-        checksum = ch.checksum;
-    }
+    uint16_t count = ch.count;
+    int64_t end_time = ch.end_time;
+    uint32_t payload_size = ch.payload_size;
+    uint32_t checksum = ch.checksum;
 
     if (db->compression_mode == PTDB_COMPRESS_NONE)
     {
@@ -193,7 +177,7 @@ static int recover_chunks(PTDB *db, const char *filepath, off_t file_length)
 
     db->buffered_count = 0;
     db->last_timestamp = found_valid_chunk ? last_chunk_end_time : INT64_MIN;
-    db->idx_fd = index_open_or_rebuild(filepath, db->fd, db->dim, last_valid_offset);
+    db->idx_fd = index_open_or_rebuild(filepath, db->fd, last_valid_offset);
     return PTDB_OK;
 }
 
@@ -207,36 +191,21 @@ static int rollback_chunk_write(int fd, off_t chunk_start, const char *err_msg)
 
 static int write_chunk_header(PTDB *db, off_t chunk_start, const uint8_t *payload, uint32_t payload_size)
 {
-    uint8_t raw_hdr[64];
-    const size_t hdr_size = db->chunk_header_size;
+    uint8_t raw_hdr[CHUNK_HEADER_SIZE];
+    const size_t hdr_size = CHUNK_HEADER_SIZE;
 
-    if (db->dim == 2)
-    {
-        ChunkHeader2D h = {
-            .magic = PTDB_CHUNK_MAGIC,
-            .count = (uint16_t)db->buffered_count,
-            .start_time = db->first_point_timestamp,
-            .end_time = db->last_timestamp,
-            .min_x = db->min_x, .max_x = db->max_x,
-            .min_y = db->min_y, .max_y = db->max_y,
-            .payload_size = payload_size
-        };
-        serialize_chunk_header_2d(raw_hdr, &h);
-    }
-    else
-    {
-        ChunkHeader3D h = {
-            .magic = PTDB_CHUNK_MAGIC,
-            .count = (uint16_t)db->buffered_count,
-            .start_time = db->first_point_timestamp,
-            .end_time = db->last_timestamp,
-            .min_x = db->min_x, .max_x = db->max_x,
-            .min_y = db->min_y, .max_y = db->max_y,
-            .min_z = db->min_z, .max_z = db->max_z,
-            .payload_size = payload_size
-        };
-        serialize_chunk_header_3d(raw_hdr, &h);
-    }
+    ChunkHeader h = {
+        .magic = PTDB_CHUNK_MAGIC,
+        .count = (uint16_t)db->buffered_count,
+        .start_time = db->first_point_timestamp,
+        .end_time = db->last_timestamp,
+        .min_x = db->min_x, .max_x = db->max_x,
+        .min_y = db->min_y, .max_y = db->max_y,
+        .min_z = (db->dim >= 3) ? db->min_z : 0.0f,
+        .max_z = (db->dim >= 3) ? db->max_z : 0.0f,
+        .payload_size = payload_size
+    };
+    serialize_chunk_header(raw_hdr, &h);
 
     uint32_t crc = crc32_update(PTDB_CRC32_INIT, raw_hdr, hdr_size - 4);
     crc = crc32_update(crc, payload, payload_size);
@@ -318,9 +287,9 @@ int ptdb_init_ex(const char *filepath, uint8_t dim, uint8_t time_unit, uint8_t c
         log_err("Database filepath is NULL");
         return PTDB_ERR_IO;
     }
-    if (dim != 2 && dim != 3)
+    if (dim < 2 || dim > PTDB_MAX_CHANNELS)
     {
-        log_errf("Invalid dimension %u (must be 2 or 3)", dim);
+        log_errf("Invalid dimension %u (must be 2..%u)", dim, PTDB_MAX_CHANNELS);
         return PTDB_ERR_IO;
     }
     if (compression_mode != PTDB_COMPRESS_NONE && compression_mode != PTDB_COMPRESS_DOD)
@@ -415,7 +384,7 @@ static int read_and_validate_header(int fd, const char *filepath, off_t file_len
         log_errf("Unsupported version %u (expected %u)", out->version, PTDB_VERSION);
         return PTDB_ERR_IO;
     }
-    if (out->dim != 2 && out->dim != 3)
+    if (out->dim < 2 || out->dim > PTDB_MAX_CHANNELS)
     {
         log_errf("Invalid dimension in header: %u", out->dim);
         return PTDB_ERR_IO;
@@ -467,7 +436,7 @@ PTDB *ptdb_open(const char *filepath, const PTDBConfig *config)
     }
 
     PTDB *db = NULL;
-    int fd = open(filepath, O_RDWR, S_IWUSR | S_IRUSR);
+    int fd = open(filepath, O_RDWR);
     if (fd == -1)
     {
         log_sys("ptdb_open: open");
@@ -516,8 +485,8 @@ PTDB *ptdb_open(const char *filepath, const PTDBConfig *config)
         log_errf("Unsupported compression mode %u in header", db->compression_mode);
         goto fail;
     }
-    db->point_stride = (db->dim == 2) ? sizeof(Point2D) : sizeof(Point3D);
-    db->chunk_header_size = (db->dim == 2) ? sizeof(ChunkHeader2D) : sizeof(ChunkHeader3D);
+    db->point_stride = ptdb_point_stride(db->dim);
+    db->chunk_header_size = CHUNK_HEADER_SIZE;
     init_writer_config(db, config);
 
     db->buffer = (uint8_t *)calloc(db->config.max_points, db->point_stride);
@@ -664,30 +633,35 @@ static inline void update_mbr_bounds(PTDB *db, uint8_t dim, int64_t timestamp, f
     db->max_x = (x > db->max_x) ? x : db->max_x;
     db->min_y = (y < db->min_y) ? y : db->min_y;
     db->max_y = (y > db->max_y) ? y : db->max_y;
-    if (dim == 3)
+    if (dim >= 3)
     {
         db->min_z = (z < db->min_z) ? z : db->min_z;
         db->max_z = (z > db->max_z) ? z : db->max_z;
     }
 }
 
-static inline int insert_point_common(PTDB *db, uint8_t expected_dim, int64_t timestamp, float x, float y, float z)
+static inline int insert_values_common(PTDB *db, uint8_t expected_dim, int64_t timestamp, const float *values)
 {
-    if (db && db->store) return lifecycle_store_insert(db->store, expected_dim, timestamp, x, y, z);
+    if (!db || !values) return PTDB_ERR_IO;
+    if (db->store)
+    {
+        return lifecycle_store_insert_nd(db->store, expected_dim, timestamp, values);
+    }
+
     int prep = prepare_insert(db, expected_dim, timestamp);
     if (prep != PTDB_OK) return prep;
 
-    uint8_t *dest = db->buffer + (db->buffered_count * db->point_stride);
+    uint8_t *dest = db->buffer + ((size_t)db->buffered_count * db->point_stride);
     put_le64(dest + 0, (uint64_t)timestamp);
-    put_le_float(dest + 8, x);
-    put_le_float(dest + 12, y);
-    if (expected_dim == 3)
+    for (uint8_t axis = 0; axis < expected_dim; axis++)
     {
-        put_le_float(dest + 16, z);
-        if (db->point_stride > 20) memset(dest + 20, 0, db->point_stride - 20);
+        put_le_float(dest + 8 + ((size_t)axis * 4), values[axis]);
     }
+    size_t used = 8 + ((size_t)expected_dim * 4);
+    if (db->point_stride > used) memset(dest + used, 0, db->point_stride - used);
 
-    update_mbr_bounds(db, expected_dim, timestamp, x, y, z);
+    float z = (expected_dim >= 3) ? values[2] : 0.0f;
+    update_mbr_bounds(db, expected_dim, timestamp, values[0], values[1], z);
     db->last_timestamp = timestamp;
     db->buffered_count++;
 
@@ -697,12 +671,20 @@ static inline int insert_point_common(PTDB *db, uint8_t expected_dim, int64_t ti
 
 int ptdb_insert_2d(PTDB *db, int64_t timestamp, float x, float y)
 {
-    return insert_point_common(db, 2, timestamp, x, y, 0.0f);
+    float vals[2] = {x, y};
+    return insert_values_common(db, 2, timestamp, vals);
 }
 
 int ptdb_insert_3d(PTDB *db, int64_t timestamp, float x, float y, float z)
 {
-    return insert_point_common(db, 3, timestamp, x, y, z);
+    float vals[3] = {x, y, z};
+    return insert_values_common(db, 3, timestamp, vals);
+}
+
+int ptdb_insert_nd(PTDB *db, int64_t timestamp, const float *values, uint8_t dim)
+{
+    if (!db || !values || dim < 2 || dim > PTDB_MAX_CHANNELS) return PTDB_ERR_IO;
+    return insert_values_common(db, dim, timestamp, values);
 }
 
 int ptdb_write_2d(PTDB *db, int64_t timestamp, float x, float y)

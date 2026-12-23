@@ -158,3 +158,73 @@ uint32_t ptdb_wasm_query_3d(PTDBReader *reader,
     ptdb_query_range_3d(reader, &range, wasm_query_3d_cb, &ctx);
     return ctx.count;
 }
+
+int ptdb_wasm_insert_batch_nd(PTDB *db,
+                              const int64_t *timestamps,
+                              const float *values_flat,
+                              uint32_t count,
+                              uint8_t dim)
+{
+    if (!db || !timestamps || !values_flat || dim < 2 || dim > PTDB_MAX_CHANNELS) return PTDB_ERR_IO;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        int rc = ptdb_insert_nd(db, timestamps[i], values_flat + ((size_t)i * (size_t)dim), dim);
+        if (rc != PTDB_OK) return rc;
+    }
+    return PTDB_OK;
+}
+
+typedef struct {
+    int64_t *timestamps;
+    float *values;
+    uint8_t dim;
+    uint32_t count;
+    uint32_t max_points;
+} WasmQueryNDCtx;
+
+static void wasm_query_nd_cb(int64_t timestamp, const float *values, uint8_t dim, void *user_data)
+{
+    WasmQueryNDCtx *ctx = (WasmQueryNDCtx *)user_data;
+    if (ctx->count < ctx->max_points && dim == ctx->dim)
+    {
+        uint32_t idx = ctx->count++;
+        ctx->timestamps[idx] = timestamp;
+        size_t base = (size_t)idx * (size_t)ctx->dim;
+        for (uint8_t a = 0; a < ctx->dim; a++)
+        {
+            ctx->values[base + (size_t)a] = values[a];
+        }
+    }
+}
+
+uint32_t ptdb_wasm_query_nd(PTDBReader *reader,
+                            int64_t min_time, int64_t max_time,
+                            float min_x, float max_x,
+                            float min_y, float max_y,
+                            float min_z, float max_z,
+                            int64_t *out_timestamps,
+                            float *out_values_flat,
+                            uint32_t max_points,
+                            uint8_t dim)
+{
+    if (!reader || !out_timestamps || !out_values_flat || max_points == 0 || dim < 2 || dim > PTDB_MAX_CHANNELS)
+    {
+        return 0;
+    }
+
+    PTDBQueryRange3D range = {
+        .min_time = min_time, .max_time = max_time,
+        .min_x = min_x, .max_x = max_x,
+        .min_y = min_y, .max_y = max_y,
+        .min_z = min_z, .max_z = max_z
+    };
+    WasmQueryNDCtx ctx = {
+        .timestamps = out_timestamps,
+        .values = out_values_flat,
+        .dim = dim,
+        .count = 0,
+        .max_points = max_points
+    };
+    ptdb_query_range_nd(reader, &range, wasm_query_nd_cb, &ctx);
+    return ctx.count;
+}

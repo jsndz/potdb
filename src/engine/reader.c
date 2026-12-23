@@ -82,7 +82,13 @@ PTDBReader *ptdb_reader_open(const char *filepath)
         close(fd);
         return NULL;
     }
-    if (header.dim != 2 && header.dim != 3)
+    if (header.version != PTDB_VERSION)
+    {
+        log_errf("Unsupported version %u in '%s' (expected %u)", header.version, filepath, PTDB_VERSION);
+        close(fd);
+        return NULL;
+    }
+    if (header.dim < 2 || header.dim > PTDB_MAX_CHANNELS)
     {
         log_errf("Invalid dimension %u in '%s'", header.dim, filepath);
         close(fd);
@@ -118,8 +124,8 @@ PTDBReader *ptdb_reader_open(const char *filepath)
         close(fd);
         return NULL;
     }
-    reader->point_stride = (reader->dim == 2) ? sizeof(Point2D) : sizeof(Point3D);
-    reader->chunk_header_size = (reader->dim == 2) ? sizeof(ChunkHeader2D) : sizeof(ChunkHeader3D);
+    reader->point_stride = ptdb_point_stride(reader->dim);
+    reader->chunk_header_size = CHUNK_HEADER_SIZE;
     return reader;
 }
 
@@ -133,48 +139,29 @@ int ptdb_reader_next_chunk(PTDBReader *reader, void *header_out, void **points_o
 {
     if (!reader || reader->store_reader) return PTDB_ERR_IO;
 
-    uint8_t header_buf[64];
-    ssize_t h_read = read(reader->fd, header_buf, reader->chunk_header_size);
+    uint8_t header_buf[CHUNK_HEADER_SIZE];
+    ssize_t h_read = read(reader->fd, header_buf, CHUNK_HEADER_SIZE);
     if (h_read == 0) return 0;
-    if (h_read != (ssize_t)reader->chunk_header_size)
+    if (h_read != (ssize_t)CHUNK_HEADER_SIZE)
     {
         log_errf("Truncated chunk header read (%zd / %zu bytes)",
-                 h_read, reader->chunk_header_size);
+                 h_read, CHUNK_HEADER_SIZE);
         return PTDB_ERR_IO;
     }
 
-    uint16_t magic = get_le16(header_buf + 0);
-    if (magic != PTDB_CHUNK_MAGIC)
+    ChunkHeader ch;
+    deserialize_chunk_header(&ch, header_buf);
+    if (ch.magic != PTDB_CHUNK_MAGIC)
     {
-        log_errf("Corrupted chunk magic: 0x%04X (expected 0x%04X)", magic, PTDB_CHUNK_MAGIC);
+        log_errf("Corrupted chunk magic: 0x%04X (expected 0x%04X)", ch.magic, PTDB_CHUNK_MAGIC);
         return PTDB_ERR_IO;
     }
 
-    uint16_t count;
-    int64_t start_time;
-    uint32_t payload_size;
-    uint32_t expected_checksum;
-
-    if (reader->dim == 2)
-    {
-        ChunkHeader2D ch;
-        deserialize_chunk_header_2d(&ch, header_buf);
-        count = ch.count;
-        start_time = ch.start_time;
-        payload_size = ch.payload_size;
-        expected_checksum = ch.checksum;
-        if (header_out) memcpy(header_out, &ch, sizeof(ChunkHeader2D));
-    }
-    else
-    {
-        ChunkHeader3D ch;
-        deserialize_chunk_header_3d(&ch, header_buf);
-        count = ch.count;
-        start_time = ch.start_time;
-        payload_size = ch.payload_size;
-        expected_checksum = ch.checksum;
-        if (header_out) memcpy(header_out, &ch, sizeof(ChunkHeader3D));
-    }
+    uint16_t count = ch.count;
+    int64_t start_time = ch.start_time;
+    uint32_t payload_size = ch.payload_size;
+    uint32_t expected_checksum = ch.checksum;
+    if (header_out) memcpy(header_out, &ch, sizeof(ChunkHeader));
 
     size_t decoded_bytes = (size_t)count * reader->point_stride;
     if (decoded_bytes > reader->points_buffer_capacity)
@@ -281,6 +268,18 @@ void ptdb_get_point_3d(const void *points, uint32_t index, Point3D *out)
     out->z = get_le_float(ptr + 16);
 }
 
+void ptdb_get_point_nd(const void *points, uint32_t index, uint8_t dim, int64_t *timestamp_out, float *values_out)
+{
+    if (!points || !timestamp_out || !values_out || dim < 2 || dim > PTDB_MAX_CHANNELS) return;
+    size_t stride = ptdb_point_stride(dim);
+    const uint8_t *ptr = (const uint8_t *)points + ((size_t)index * stride);
+    *timestamp_out = (int64_t)get_le64(ptr + 0);
+    for (uint8_t axis = 0; axis < dim; axis++)
+    {
+        values_out[axis] = get_le_float(ptr + 8 + ((size_t)axis * 4));
+    }
+}
+
 void ptdb_reader_close(PTDBReader *reader)
 {
     if (!reader) return;
@@ -326,6 +325,7 @@ typedef struct {
     float min_z, max_z;
     ptdb_point_2d_callback cb2;
     ptdb_point_3d_callback cb3;
+    ptdb_point_nd_callback cbn;
     void *user_data;
 } QueryFilter;
 
@@ -433,41 +433,22 @@ static bool refresh_time_index(PTDBReader *reader)
     return true;
 }
 
-static bool read_chunk_meta(int fd, uint8_t dim, uint8_t *hdr_buf, size_t hdr_size, ChunkMeta *m)
+static bool read_chunk_meta(int fd, uint8_t *hdr_buf, size_t hdr_size, ChunkMeta *m)
 {
     if (read(fd, hdr_buf, hdr_size) != (ssize_t)hdr_size) return false;
 
-    uint16_t magic = 0;
-    if (dim == 2)
-    {
-        ChunkHeader2D ch;
-        deserialize_chunk_header_2d(&ch, hdr_buf);
-        magic = ch.magic;
-        m->count = ch.count;
-        m->start_time = ch.start_time;
-        m->end_time = ch.end_time;
-        m->min_x = ch.min_x; m->max_x = ch.max_x;
-        m->min_y = ch.min_y; m->max_y = ch.max_y;
-        m->min_z = 0.0f;     m->max_z = 0.0f;
-        m->payload_size = ch.payload_size;
-        m->checksum = ch.checksum;
-    }
-    else
-    {
-        ChunkHeader3D ch;
-        deserialize_chunk_header_3d(&ch, hdr_buf);
-        magic = ch.magic;
-        m->count = ch.count;
-        m->start_time = ch.start_time;
-        m->end_time = ch.end_time;
-        m->min_x = ch.min_x; m->max_x = ch.max_x;
-        m->min_y = ch.min_y; m->max_y = ch.max_y;
-        m->min_z = ch.min_z; m->max_z = ch.max_z;
-        m->payload_size = ch.payload_size;
-        m->checksum = ch.checksum;
-    }
+    ChunkHeader ch;
+    deserialize_chunk_header(&ch, hdr_buf);
+    m->count = ch.count;
+    m->start_time = ch.start_time;
+    m->end_time = ch.end_time;
+    m->min_x = ch.min_x; m->max_x = ch.max_x;
+    m->min_y = ch.min_y; m->max_y = ch.max_y;
+    m->min_z = ch.min_z; m->max_z = ch.max_z;
+    m->payload_size = ch.payload_size;
+    m->checksum = ch.checksum;
 
-    return magic == PTDB_CHUNK_MAGIC;
+    return ch.magic == PTDB_CHUNK_MAGIC;
 }
 
 static bool chunk_overlaps_query(const ChunkMeta *m, const QueryFilter *q)
@@ -482,6 +463,26 @@ static bool chunk_overlaps_query(const ChunkMeta *m, const QueryFilter *q)
 static uint64_t emit_matching_points(const uint8_t *payload, uint16_t count, const QueryFilter *q)
 {
     uint64_t matched = 0;
+
+    if (q->cbn)
+    {
+        float vals[PTDB_MAX_CHANNELS];
+        for (uint32_t i = 0; i < count; i++)
+        {
+            int64_t ts = 0;
+            ptdb_get_point_nd(payload, i, q->dim, &ts, vals);
+            bool in_range = ts >= q->min_time && ts <= q->max_time &&
+                            vals[0] >= q->min_x && vals[0] <= q->max_x &&
+                            vals[1] >= q->min_y && vals[1] <= q->max_y &&
+                            (q->dim == 2 || (vals[2] >= q->min_z && vals[2] <= q->max_z));
+            if (in_range)
+            {
+                q->cbn(ts, vals, q->dim, q->user_data);
+                matched++;
+            }
+        }
+        return matched;
+    }
 
     if (q->dim == 2)
     {
@@ -587,7 +588,7 @@ static uint64_t query_range_common(PTDBReader *reader, const QueryFilter *q)
         for (size_t i = 0; i < offset_count; i++)
         {
             if (lseek(reader->fd, (off_t)offsets[i], SEEK_SET) == -1) break;
-            if (!read_chunk_meta(reader->fd, q->dim, hdr_buf, reader->chunk_header_size, &m)) break;
+            if (!read_chunk_meta(reader->fd, hdr_buf, reader->chunk_header_size, &m)) break;
             if (m.start_time > q->max_time) break;
             if (m.end_time < q->min_time) continue;
 
@@ -598,7 +599,7 @@ static uint64_t query_range_common(PTDBReader *reader, const QueryFilter *q)
         off_t file_end = lseek(reader->fd, 0, SEEK_END);
         if (file_end > tail_start && lseek(reader->fd, tail_start, SEEK_SET) != -1)
         {
-            while (read_chunk_meta(reader->fd, q->dim, hdr_buf, reader->chunk_header_size, &m))
+            while (read_chunk_meta(reader->fd, hdr_buf, reader->chunk_header_size, &m))
             {
                 if (m.start_time > q->max_time) break;
                 if (!chunk_overlaps_query(&m, q))
@@ -624,7 +625,7 @@ static uint64_t query_range_common(PTDBReader *reader, const QueryFilter *q)
         if (lseek(reader->fd, (off_t)FILE_HEADER_SIZE, SEEK_SET) == -1) return 0;
     }
 
-    while (read_chunk_meta(reader->fd, q->dim, hdr_buf, reader->chunk_header_size, &m))
+    while (read_chunk_meta(reader->fd, hdr_buf, reader->chunk_header_size, &m))
     {
         if (m.start_time > q->max_time) break;
 
@@ -667,6 +668,22 @@ uint64_t ptdb_query_range_3d(PTDBReader *reader, const PTDBQueryRange3D *range, 
         .min_y = range->min_y, .max_y = range->max_y,
         .min_z = range->min_z, .max_z = range->max_z,
         .cb3 = callback, .user_data = user_data
+    };
+    return query_range_common(reader, &q);
+}
+
+uint64_t ptdb_query_range_nd(PTDBReader *reader, const PTDBQueryRange3D *range, ptdb_point_nd_callback callback, void *user_data)
+{
+    if (!reader || !range || !callback) return 0;
+    if (reader->store_reader) return lifecycle_store_query_nd(reader->store_reader, range, callback, user_data);
+
+    QueryFilter q = {
+        .dim = reader->dim,
+        .min_time = range->min_time, .max_time = range->max_time,
+        .min_x = range->min_x, .max_x = range->max_x,
+        .min_y = range->min_y, .max_y = range->max_y,
+        .min_z = range->min_z, .max_z = range->max_z,
+        .cbn = callback, .user_data = user_data
     };
     return query_range_common(reader, &q);
 }

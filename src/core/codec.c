@@ -115,9 +115,14 @@ static size_t compress_coords_xor(uint8_t dim, uint16_t count,
     };
     memset(bw.buf, 0, bw.cap);
 
-    uint32_t prev_bits[3] = {0, 0, 0};
-    int prev_leading[3] = {-1, -1, -1};
-    int prev_trailing[3] = {-1, -1, -1};
+    uint32_t prev_bits[PTDB_MAX_CHANNELS] = {0};
+    int prev_leading[PTDB_MAX_CHANNELS];
+    int prev_trailing[PTDB_MAX_CHANNELS];
+    for (uint8_t axis = 0; axis < dim; axis++)
+    {
+        prev_leading[axis] = -1;
+        prev_trailing[axis] = -1;
+    }
 
     for (uint8_t axis = 0; axis < dim; axis++)
     {
@@ -189,9 +194,14 @@ static int decompress_coords_xor(uint8_t dim, uint16_t count,
         .bit_pos = 0
     };
 
-    uint32_t prev_bits[3] = {0, 0, 0};
-    int prev_leading[3] = {-1, -1, -1};
-    int prev_trailing[3] = {-1, -1, -1};
+    uint32_t prev_bits[PTDB_MAX_CHANNELS] = {0};
+    int prev_leading[PTDB_MAX_CHANNELS];
+    int prev_trailing[PTDB_MAX_CHANNELS];
+    for (uint8_t axis = 0; axis < dim; axis++)
+    {
+        prev_leading[axis] = -1;
+        prev_trailing[axis] = -1;
+    }
 
     for (uint8_t axis = 0; axis < dim; axis++)
     {
@@ -256,7 +266,7 @@ size_t codec_compress_chunk(uint8_t dim, uint16_t count,
                             const uint8_t *in_points, size_t point_stride,
                             uint8_t *out_buf, size_t out_cap)
 {
-    if (count == 0 || (dim != 2 && dim != 3) || !in_points || !out_buf) return 0;
+    if (count == 0 || dim < 2 || dim > PTDB_MAX_CHANNELS || !in_points || !out_buf) return 0;
 
     size_t raw_coord_bytes = (size_t)count * (size_t)dim * 4;
     if (out_cap < 8 + raw_coord_bytes) return 0;
@@ -349,7 +359,7 @@ int codec_decompress_chunk(uint8_t dim, uint16_t count, int64_t start_time,
                            const uint8_t *in_buf, size_t in_len,
                            uint8_t *out_points, size_t point_stride)
 {
-    if (count == 0 || (dim != 2 && dim != 3) || !in_buf || !out_points || in_len < 4) return -1;
+    if (count == 0 || dim < 2 || dim > PTDB_MAX_CHANNELS || !in_buf || !out_points || in_len < 4) return -1;
 
     uint32_t ts_bytes = get_le32(in_buf);
     if (4 + (size_t)ts_bytes > in_len) return -1;

@@ -75,7 +75,7 @@ int main(void)
         return 1;
     }
 
-    ChunkHeader2D ch;
+    ChunkHeader ch;
     void *points = NULL;
     uint32_t count = 0;
 

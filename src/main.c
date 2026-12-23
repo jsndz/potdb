@@ -20,54 +20,37 @@ static void print_database(const char *filepath)
     uint32_t chunk_idx = 0;
     uint32_t total_points = 0;
 
-    if (dim == 2)
-    {
-        ChunkHeader2D ch;
-        void *points = NULL;
-        uint32_t count = 0;
+    ChunkHeader ch;
+    void *points = NULL;
+    uint32_t count = 0;
+    float vals[PTDB_MAX_CHANNELS];
 
-        while (ptdb_reader_next_chunk(reader, &ch, &points, &count) == 1)
+    while (ptdb_reader_next_chunk(reader, &ch, &points, &count) == 1)
+    {
+        printf("--- Chunk %u [%uD] ---\n", chunk_idx++, dim);
+        printf("  Points: %u | Time: [%ld .. %ld]\n",
+               count, (long)ch.start_time, (long)ch.end_time);
+        if (dim == 2)
         {
-            printf("--- Chunk %u [2D] ---\n", chunk_idx++);
-            printf("  Points: %u | Time: [%ld .. %ld]\n",
-                   count, (long)ch.start_time, (long)ch.end_time);
             printf("  MBR: X: [%.4f .. %.4f], Y: [%.4f .. %.4f]\n",
                    ch.min_x, ch.max_x, ch.min_y, ch.max_y);
-            printf("  CRC32: 0x%08X (Verified)\n", ch.checksum);
-
-            for (uint32_t i = 0; i < count; i++)
-            {
-                Point2D pt;
-                ptdb_get_point_2d(points, i, &pt);
-                printf("  (%ld, %.4f, %.4f)\n", (long)pt.timestamp, pt.x, pt.y);
-            }
-            total_points += count;
         }
-    }
-    else
-    {
-        ChunkHeader3D ch;
-        void *points = NULL;
-        uint32_t count = 0;
-
-        while (ptdb_reader_next_chunk(reader, &ch, &points, &count) == 1)
+        else
         {
-            printf("--- Chunk %u [3D] ---\n", chunk_idx++);
-            printf("  Points: %u | Time: [%ld .. %ld]\n",
-                   count, (long)ch.start_time, (long)ch.end_time);
             printf("  MBR: X: [%.4f .. %.4f], Y: [%.4f .. %.4f], Z: [%.4f .. %.4f]\n",
                    ch.min_x, ch.max_x, ch.min_y, ch.max_y, ch.min_z, ch.max_z);
-            printf("  CRC32: 0x%08X (Verified)\n", ch.checksum);
-
-            for (uint32_t i = 0; i < count; i++)
-            {
-                Point3D pt;
-                ptdb_get_point_3d(points, i, &pt);
-                printf("  (%ld, %.4f, %.4f, %.4f)\n",
-                       (long)pt.timestamp, pt.x, pt.y, pt.z);
-            }
-            total_points += count;
         }
+        printf("  CRC32: 0x%08X (Verified)\n", ch.checksum);
+
+        for (uint32_t i = 0; i < count; i++)
+        {
+            int64_t ts = 0;
+            ptdb_get_point_nd(points, i, dim, &ts, vals);
+            printf("  (%ld", (long)ts);
+            for (uint8_t a = 0; a < dim; a++) printf(", %.4f", vals[a]);
+            printf(")\n");
+        }
+        total_points += count;
     }
 
     printf("Total Chunks: %u, Total Points: %u\n", chunk_idx, total_points);
@@ -114,7 +97,7 @@ static int print_stats(const char *filepath)
 
     FileHeader fh;
     deserialize_file_header(&fh, raw_hdr);
-    if (fh.magic != PTDB_FILE_MAGIC || (fh.dim != 2 && fh.dim != 3))
+    if (fh.magic != PTDB_FILE_MAGIC || fh.dim < 2 || fh.dim > PTDB_MAX_CHANNELS)
     {
         fprintf(stderr, "Error: Invalid potDB file '%s'.\n", filepath);
         return 1;
@@ -152,29 +135,14 @@ static int print_stats(const char *filepath)
     uint32_t cnt = 0;
     int rc;
 
-    if (fh.dim == 2)
+    ChunkHeader ch;
+    while ((rc = ptdb_reader_next_chunk(reader, &ch, &pts, &cnt)) == 1)
     {
-        ChunkHeader2D ch;
-        while ((rc = ptdb_reader_next_chunk(reader, &ch, &pts, &cnt)) == 1)
-        {
-            chunks++;
-            total_points += cnt;
-            if (!has_points || ch.start_time < min_time) min_time = ch.start_time;
-            if (!has_points || ch.end_time > max_time) max_time = ch.end_time;
-            has_points = true;
-        }
-    }
-    else
-    {
-        ChunkHeader3D ch;
-        while ((rc = ptdb_reader_next_chunk(reader, &ch, &pts, &cnt)) == 1)
-        {
-            chunks++;
-            total_points += cnt;
-            if (!has_points || ch.start_time < min_time) min_time = ch.start_time;
-            if (!has_points || ch.end_time > max_time) max_time = ch.end_time;
-            has_points = true;
-        }
+        chunks++;
+        total_points += cnt;
+        if (!has_points || ch.start_time < min_time) min_time = ch.start_time;
+        if (!has_points || ch.end_time > max_time) max_time = ch.end_time;
+        has_points = true;
     }
     ptdb_reader_close(reader);
 
@@ -283,9 +251,9 @@ int main(int argc, char *argv[])
             goto cleanup;
         }
 
-        if (dim != 2 && dim != 3)
+        if (dim < 2 || dim > PTDB_MAX_CHANNELS)
         {
-            fprintf(stderr, "Error: Dimension must be 2 or 3 (got %u)\n", dim);
+            fprintf(stderr, "Error: Dimension must be between 2 and %u (got %u)\n", PTDB_MAX_CHANNELS, dim);
             ret_code = 1;
             goto cleanup;
         }
@@ -393,63 +361,45 @@ int main(int argc, char *argv[])
         }
 
         uint8_t dim = ptdb_get_dim(db);
-        if (dim == 2)
+        if (argc < 4 + (int)dim)
         {
-            if (argc < 6)
-            {
-                fprintf(stderr, "Usage: %s %s insert <timestamp> <x> <y>\n", argv[0], argv[1]);
-                ptdb_close(db);
-                ret_code = 1;
-                goto cleanup;
-            }
-
-            int64_t timestamp = 0;
-            float x = 0.0f, y = 0.0f;
-            if (!parse_i64(argv[3], &timestamp) || !parse_float(argv[4], &x) || !parse_float(argv[5], &y))
-            {
-                fprintf(stderr, "Error: Invalid numeric argument in 2D insert.\n");
-                ptdb_close(db);
-                ret_code = 1;
-                goto cleanup;
-            }
-
-            if (ptdb_insert_2d(db, timestamp, x, y) != 0)
-            {
-                ptdb_close(db);
-                ret_code = 1;
-                goto cleanup;
-            }
-            printf("Inserted 2D point (%ld, %.4f, %.4f)\n", (long)timestamp, x, y);
+            fprintf(stderr, "Usage: %s %s insert <timestamp> <c0> ... <c%u>\n",
+                    argv[0], argv[1], (unsigned)(dim - 1));
+            ptdb_close(db);
+            ret_code = 1;
+            goto cleanup;
         }
-        else if (dim == 3)
+
+        int64_t timestamp = 0;
+        float vals[PTDB_MAX_CHANNELS];
+        if (!parse_i64(argv[3], &timestamp))
         {
-            if (argc < 7)
-            {
-                fprintf(stderr, "Usage: %s %s insert <timestamp> <x> <y> <z>\n", argv[0], argv[1]);
-                ptdb_close(db);
-                ret_code = 1;
-                goto cleanup;
-            }
-
-            int64_t timestamp = 0;
-            float x = 0.0f, y = 0.0f, z = 0.0f;
-            if (!parse_i64(argv[3], &timestamp) || !parse_float(argv[4], &x) ||
-                !parse_float(argv[5], &y)        || !parse_float(argv[6], &z))
-            {
-                fprintf(stderr, "Error: Invalid numeric argument in 3D insert.\n");
-                ptdb_close(db);
-                ret_code = 1;
-                goto cleanup;
-            }
-
-            if (ptdb_insert_3d(db, timestamp, x, y, z) != 0)
-            {
-                ptdb_close(db);
-                ret_code = 1;
-                goto cleanup;
-            }
-            printf("Inserted 3D point (%ld, %.4f, %.4f, %.4f)\n", (long)timestamp, x, y, z);
+            fprintf(stderr, "Error: Invalid timestamp '%s'.\n", argv[3]);
+            ptdb_close(db);
+            ret_code = 1;
+            goto cleanup;
         }
+        for (uint8_t a = 0; a < dim; a++)
+        {
+            if (!parse_float(argv[4 + a], &vals[a]))
+            {
+                fprintf(stderr, "Error: Invalid numeric argument '%s' for channel %u.\n",
+                        argv[4 + a], (unsigned)a);
+                ptdb_close(db);
+                ret_code = 1;
+                goto cleanup;
+            }
+        }
+
+        if (ptdb_insert_nd(db, timestamp, vals, dim) != 0)
+        {
+            ptdb_close(db);
+            ret_code = 1;
+            goto cleanup;
+        }
+        printf("Inserted %uD point (%ld", (unsigned)dim, (long)timestamp);
+        for (uint8_t a = 0; a < dim; a++) printf(", %.4f", vals[a]);
+        printf(")\n");
 
         ptdb_close(db);
         goto cleanup;
@@ -484,31 +434,33 @@ int main(int argc, char *argv[])
             ptr += 7;
         }
 
-        if (dim == 2)
+        char *tok = ptr;
+        char *end = NULL;
+        errno = 0;
+        long long timestamp = strtoll(tok, &end, 10);
+        bool ok = (errno == 0 && end != tok);
+        tok = end;
+
+        float vals[PTDB_MAX_CHANNELS];
+        for (uint8_t a = 0; ok && a < dim; a++)
         {
-            long long timestamp;
-            float x, y;
-            if (sscanf(ptr, "%lld %f %f", &timestamp, &x, &y) == 3)
+            errno = 0;
+            vals[a] = strtof(tok, &end);
+            if (errno != 0 || end == tok || vals[a] != vals[a])
             {
-                ptdb_insert_2d(db, (int64_t)timestamp, x, y);
+                ok = false;
+                break;
             }
-            else
-            {
-                fprintf(stderr, "Invalid 2D input: %s\n", line);
-            }
+            tok = end;
         }
-        else if (dim == 3)
+        while (ok && (*tok == ' ' || *tok == '\t')) tok++;
+        if (ok && *tok == '\0')
         {
-            long long timestamp;
-            float x, y, z;
-            if (sscanf(ptr, "%lld %f %f %f", &timestamp, &x, &y, &z) == 4)
-            {
-                ptdb_insert_3d(db, (int64_t)timestamp, x, y, z);
-            }
-            else
-            {
-                fprintf(stderr, "Invalid 3D input: %s\n", line);
-            }
+            ptdb_insert_nd(db, (int64_t)timestamp, vals, dim);
+        }
+        else
+        {
+            fprintf(stderr, "Invalid %uD input: %s\n", (unsigned)dim, line);
         }
     }
 

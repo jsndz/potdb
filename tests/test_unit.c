@@ -16,7 +16,7 @@ static void test_init_and_schema_lock(void)
     unlink(TEST_DB_2D);
 
     assert(ptdb_init(TEST_DB_2D, 1, PTDB_TIME_UNIT_MS) == -1);
-    assert(ptdb_init(TEST_DB_2D, 4, PTDB_TIME_UNIT_MS) == -1);
+    assert(ptdb_init(TEST_DB_2D, PTDB_MAX_CHANNELS + 1, PTDB_TIME_UNIT_MS) == -1);
 
     assert(ptdb_init(TEST_DB_2D, 2, PTDB_TIME_UNIT_MS) == 0);
 
@@ -89,7 +89,7 @@ static void test_capacity_flush_2d(void)
     assert(reader != NULL);
     assert(ptdb_reader_get_dim(reader) == 2);
 
-    ChunkHeader2D ch1, ch2;
+    ChunkHeader ch1, ch2;
     void *points1 = NULL;
     void *points2 = NULL;
     uint32_t count1 = 0, count2 = 0;
@@ -135,7 +135,7 @@ static void test_time_window_flush(void)
     PTDBReader *reader = ptdb_reader_open(TEST_DB_2D);
     assert(reader != NULL);
 
-    ChunkHeader2D ch1, ch2;
+    ChunkHeader ch1, ch2;
     uint32_t count1 = 0, count2 = 0;
 
     assert(ptdb_reader_next_chunk(reader, &ch1, NULL, &count1) == 1);
@@ -174,7 +174,7 @@ static void test_3d_coordinates_and_mbr(void)
     PTDBReader *reader = ptdb_reader_open(TEST_DB_3D);
     assert(reader != NULL);
 
-    ChunkHeader3D ch;
+    ChunkHeader ch;
     void *points = NULL;
     uint32_t count = 0;
 
@@ -223,7 +223,7 @@ static void test_crc32_and_corruption_detection(void)
 
     int fd = open(TEST_DB_2D, O_RDWR);
     assert(fd != -1);
-    off_t payload_offset = FILE_HEADER_SIZE + sizeof(ChunkHeader2D) + 4;
+    off_t payload_offset = FILE_HEADER_SIZE + sizeof(ChunkHeader) + 4;
     uint8_t corrupt_byte = 0xFF;
     assert(pwrite(fd, &corrupt_byte, 1, payload_offset) == 1);
     close(fd);

@@ -40,6 +40,29 @@ static void jni_query_2d_cb(const Point2D *pt, void *user_data)
     }
 }
 
+typedef struct {
+    jlong *timestamps;
+    jfloat *values;
+    jint dim;
+    jint count;
+    jint max_points;
+} JniQueryNDCtx;
+
+static void jni_query_nd_cb(int64_t timestamp, const float *values, uint8_t dim, void *user_data)
+{
+    JniQueryNDCtx *ctx = (JniQueryNDCtx *)user_data;
+    if (ctx->count < ctx->max_points && (jint)dim == ctx->dim)
+    {
+        jint idx = ctx->count++;
+        ctx->timestamps[idx] = (jlong)timestamp;
+        size_t base = (size_t)idx * (size_t)ctx->dim;
+        for (jint a = 0; a < ctx->dim; a++)
+        {
+            ctx->values[base + (size_t)a] = (jfloat)values[a];
+        }
+    }
+}
+
 static void jni_query_3d_cb(const Point3D *pt, void *user_data)
 {
     JniQuery3DCtx *ctx = (JniQuery3DCtx *)user_data;
@@ -369,5 +392,130 @@ Java_com_potdb_PotDBNative_nativeQuery3D(JNIEnv *env, jclass clazz,
     (*env)->ReleaseFloatArrayElements(env, out_xs_arr, xs, 0);
     (*env)->ReleaseFloatArrayElements(env, out_ys_arr, ys, 0);
     (*env)->ReleaseFloatArrayElements(env, out_zs_arr, zs, 0);
+    return ctx.count;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_potdb_PotDBNative_nativeGetWriterDim(JNIEnv *env, jclass clazz, jlong handle)
+{
+    (void)env; (void)clazz;
+    PTDB *db = (PTDB *)(intptr_t)handle;
+    return db ? (jint)ptdb_get_dim(db) : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_potdb_PotDBNative_nativeGetReaderDim(JNIEnv *env, jclass clazz, jlong handle)
+{
+    (void)env; (void)clazz;
+    PTDBReader *reader = (PTDBReader *)(intptr_t)handle;
+    return reader ? (jint)ptdb_reader_get_dim(reader) : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_potdb_PotDBNative_nativeInsertND(JNIEnv *env, jclass clazz,
+                                          jlong handle, jlong timestamp,
+                                          jfloatArray values_arr, jint dim)
+{
+    (void)clazz;
+    PTDB *db = (PTDB *)(intptr_t)handle;
+    if (!db || !values_arr || dim < 2 || dim > PTDB_MAX_CHANNELS) return PTDB_ERR_IO;
+    if (dim > (*env)->GetArrayLength(env, values_arr)) return PTDB_ERR_IO;
+
+    jfloat *vals = (*env)->GetFloatArrayElements(env, values_arr, NULL);
+    if (!vals) return PTDB_ERR_IO;
+
+    int rc = ptdb_insert_nd(db, (int64_t)timestamp, (const float *)vals, (uint8_t)dim);
+    (*env)->ReleaseFloatArrayElements(env, values_arr, vals, JNI_ABORT);
+    return (jint)rc;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_potdb_PotDBNative_nativeInsertBatchND(JNIEnv *env, jclass clazz,
+                                               jlong handle,
+                                               jlongArray timestamps_arr,
+                                               jfloatArray values_flat_arr,
+                                               jint count, jint dim)
+{
+    (void)clazz;
+    PTDB *db = (PTDB *)(intptr_t)handle;
+    if (!db || !timestamps_arr || !values_flat_arr || count < 0 || dim < 2 || dim > PTDB_MAX_CHANNELS)
+    {
+        return PTDB_ERR_IO;
+    }
+    if (count > (*env)->GetArrayLength(env, timestamps_arr)) return PTDB_ERR_IO;
+    if ((int64_t)count * (int64_t)dim > (int64_t)(*env)->GetArrayLength(env, values_flat_arr))
+    {
+        return PTDB_ERR_IO;
+    }
+
+    jlong *ts = (*env)->GetLongArrayElements(env, timestamps_arr, NULL);
+    jfloat *vals = (*env)->GetFloatArrayElements(env, values_flat_arr, NULL);
+    if (!ts || !vals)
+    {
+        if (ts) (*env)->ReleaseLongArrayElements(env, timestamps_arr, ts, JNI_ABORT);
+        if (vals) (*env)->ReleaseFloatArrayElements(env, values_flat_arr, vals, JNI_ABORT);
+        return PTDB_ERR_IO;
+    }
+
+    int rc = PTDB_OK;
+    for (jint i = 0; i < count; i++)
+    {
+        rc = ptdb_insert_nd(db, (int64_t)ts[i],
+                            (const float *)(vals + ((size_t)i * (size_t)dim)),
+                            (uint8_t)dim);
+        if (rc != PTDB_OK) break;
+    }
+
+    (*env)->ReleaseLongArrayElements(env, timestamps_arr, ts, JNI_ABORT);
+    (*env)->ReleaseFloatArrayElements(env, values_flat_arr, vals, JNI_ABORT);
+    return (jint)rc;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_potdb_PotDBNative_nativeQueryND(JNIEnv *env, jclass clazz,
+                                         jlong handle,
+                                         jlong min_time, jlong max_time,
+                                         jfloat min_x, jfloat max_x,
+                                         jfloat min_y, jfloat max_y,
+                                         jfloat min_z, jfloat max_z,
+                                         jlongArray out_ts_arr,
+                                         jfloatArray out_values_flat_arr,
+                                         jint max_points, jint dim)
+{
+    (void)clazz;
+    PTDBReader *reader = (PTDBReader *)(intptr_t)handle;
+    if (!reader || !out_ts_arr || !out_values_flat_arr || max_points <= 0 || dim < 2 || dim > PTDB_MAX_CHANNELS)
+    {
+        return 0;
+    }
+    if (max_points > (*env)->GetArrayLength(env, out_ts_arr)) return 0;
+    if ((int64_t)max_points * (int64_t)dim > (int64_t)(*env)->GetArrayLength(env, out_values_flat_arr))
+    {
+        return 0;
+    }
+
+    jlong *ts = (*env)->GetLongArrayElements(env, out_ts_arr, NULL);
+    jfloat *vals = (*env)->GetFloatArrayElements(env, out_values_flat_arr, NULL);
+    if (!ts || !vals)
+    {
+        if (ts) (*env)->ReleaseLongArrayElements(env, out_ts_arr, ts, JNI_ABORT);
+        if (vals) (*env)->ReleaseFloatArrayElements(env, out_values_flat_arr, vals, JNI_ABORT);
+        return 0;
+    }
+
+    PTDBQueryRange3D range = {
+        .min_time = (int64_t)min_time, .max_time = (int64_t)max_time,
+        .min_x = (float)min_x, .max_x = (float)max_x,
+        .min_y = (float)min_y, .max_y = (float)max_y,
+        .min_z = (float)min_z, .max_z = (float)max_z
+    };
+    JniQueryNDCtx ctx = {
+        .timestamps = ts, .values = vals, .dim = dim,
+        .count = 0, .max_points = max_points
+    };
+    ptdb_query_range_nd(reader, &range, jni_query_nd_cb, &ctx);
+
+    (*env)->ReleaseLongArrayElements(env, out_ts_arr, ts, 0);
+    (*env)->ReleaseFloatArrayElements(env, out_values_flat_arr, vals, 0);
     return ctx.count;
 }

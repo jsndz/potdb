@@ -151,19 +151,19 @@ static void str_sort_level(SpatialNode *nodes, size_t count, uint8_t dim, uint16
     }
 }
 
-static int extract_leaf_nodes(int db_fd, uint8_t dim, off_t valid_db_end,
+static int extract_leaf_nodes(int db_fd, off_t valid_db_end,
                               SpatialNode **leaves_out, size_t *leaf_count_out)
 {
     if (lseek(db_fd, (off_t)FILE_HEADER_SIZE, SEEK_SET) == -1) return -1;
 
-    const size_t ch_size = (dim == 2) ? CHUNK_HEADER_2D_SIZE : CHUNK_HEADER_3D_SIZE;
+    const size_t ch_size = CHUNK_HEADER_SIZE;
     size_t cap = 64;
     size_t count = 0;
     SpatialNode *leaves = (SpatialNode *)malloc(cap * sizeof(SpatialNode));
     if (!leaves) return -1;
 
     off_t cursor = (off_t)FILE_HEADER_SIZE;
-    uint8_t ch_buf[64];
+    uint8_t ch_buf[CHUNK_HEADER_SIZE];
 
     while (cursor < valid_db_end)
     {
@@ -175,35 +175,17 @@ static int extract_leaf_nodes(int db_fd, uint8_t dim, off_t valid_db_end,
 
         SpatialNode leaf;
         memset(&leaf, 0, sizeof(leaf));
-        uint32_t payload_size = 0;
-
-        if (dim == 2)
+        ChunkHeader ch;
+        deserialize_chunk_header(&ch, ch_buf);
+        if (ch.magic != PTDB_CHUNK_MAGIC)
         {
-            ChunkHeader2D ch;
-            deserialize_chunk_header_2d(&ch, ch_buf);
-            if (ch.magic != PTDB_CHUNK_MAGIC)
-            {
-                free(leaves);
-                return -1;
-            }
-            leaf.min_x = ch.min_x; leaf.max_x = ch.max_x;
-            leaf.min_y = ch.min_y; leaf.max_y = ch.max_y;
-            payload_size = ch.payload_size;
+            free(leaves);
+            return -1;
         }
-        else
-        {
-            ChunkHeader3D ch;
-            deserialize_chunk_header_3d(&ch, ch_buf);
-            if (ch.magic != PTDB_CHUNK_MAGIC)
-            {
-                free(leaves);
-                return -1;
-            }
-            leaf.min_x = ch.min_x; leaf.max_x = ch.max_x;
-            leaf.min_y = ch.min_y; leaf.max_y = ch.max_y;
-            leaf.min_z = ch.min_z; leaf.max_z = ch.max_z;
-            payload_size = ch.payload_size;
-        }
+        leaf.min_x = ch.min_x; leaf.max_x = ch.max_x;
+        leaf.min_y = ch.min_y; leaf.max_y = ch.max_y;
+        leaf.min_z = ch.min_z; leaf.max_z = ch.max_z;
+        uint32_t payload_size = ch.payload_size;
 
         leaf.ref = (uint64_t)cursor;
         leaf.child_count = 0;
@@ -269,7 +251,7 @@ static SpatialNode make_parent_node(const SpatialNode *children, size_t count, u
 
 int spatial_index_build(const char *db_path, int db_fd, uint8_t dim, off_t valid_db_end)
 {
-    if (!db_path || db_fd < 0 || (dim != 2 && dim != 3)) return -1;
+    if (!db_path || db_fd < 0 || dim < 2 || dim > PTDB_MAX_CHANNELS) return -1;
 
     char sidx_path[1024];
     char tmp_path[1040];
@@ -282,7 +264,7 @@ int spatial_index_build(const char *db_path, int db_fd, uint8_t dim, off_t valid
 
     if (valid_db_end > (off_t)FILE_HEADER_SIZE)
     {
-        if (extract_leaf_nodes(db_fd, dim, valid_db_end, &curr, &curr_count) != 0) return -1;
+        if (extract_leaf_nodes(db_fd, valid_db_end, &curr, &curr_count) != 0) return -1;
     }
 
     size_t total_nodes = compute_total_nodes(curr_count, max_children);
@@ -565,7 +547,7 @@ int ptdb_build_spatial_index(const char *filepath)
 
     FileHeader fh;
     deserialize_file_header(&fh, raw_hdr);
-    if (fh.magic != PTDB_FILE_MAGIC || fh.version != PTDB_VERSION || (fh.dim != 2 && fh.dim != 3))
+    if (fh.magic != PTDB_FILE_MAGIC || fh.version != PTDB_VERSION || fh.dim < 2 || fh.dim > PTDB_MAX_CHANNELS)
     {
         close(fd);
         return PTDB_ERR_IO;

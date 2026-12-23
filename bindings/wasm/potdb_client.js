@@ -130,6 +130,57 @@ export class PotDBClient {
     }
   }
 
+  insertBatchND(db, timestamps, valuesFlat, dim) {
+    const n = timestamps.length;
+    const tArr = timestamps instanceof BigInt64Array ? timestamps : BigInt64Array.from(timestamps, BigInt);
+    const vArr = valuesFlat instanceof Float32Array ? valuesFlat : Float32Array.from(valuesFlat);
+    if (vArr.length < n * dim) {
+      throw new RangeError(`Expected at least ${n * dim} channel values, got ${vArr.length}`);
+    }
+
+    const tPtr = this.mod._malloc(n * 8);
+    const vPtr = this.mod._malloc(n * dim * 4);
+    try {
+      this.mod.HEAP64.set(tArr, tPtr >> 3);
+      this.mod.HEAPF32.set(vArr.subarray(0, n * dim), vPtr >> 2);
+      return this.mod._ptdb_wasm_insert_batch_nd(db, tPtr, vPtr, n, dim);
+    } finally {
+      this.mod._free(tPtr);
+      this.mod._free(vPtr);
+    }
+  }
+
+  queryBoxND(reader, range, dim, maxPoints = 100000) {
+    const tPtr = this.mod._malloc(maxPoints * 8);
+    const vPtr = this.mod._malloc(maxPoints * dim * 4);
+    try {
+      const count = this.mod._ptdb_wasm_query_nd(
+        reader,
+        BigInt(range.minTime),
+        BigInt(range.maxTime),
+        range.minX,
+        range.maxX,
+        range.minY,
+        range.maxY,
+        range.minZ ?? 0,
+        range.maxZ ?? 0,
+        tPtr,
+        vPtr,
+        maxPoints,
+        dim
+      );
+      return {
+        count,
+        dim,
+        timestamps: this.mod.HEAP64.slice(tPtr >> 3, (tPtr >> 3) + count),
+        values: this.mod.HEAPF32.slice(vPtr >> 2, (vPtr >> 2) + count * dim),
+      };
+    } finally {
+      this.mod._free(tPtr);
+      this.mod._free(vPtr);
+    }
+  }
+
   flush(db) {
     return this.mod._ptdb_flush(db);
   }

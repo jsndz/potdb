@@ -67,7 +67,7 @@ int index_init(const char *db_path)
     return 0;
 }
 
-static bool is_index_in_sync(int idx_fd, int db_fd, uint8_t dim, off_t valid_db_end)
+static bool is_index_in_sync(int idx_fd, int db_fd, off_t valid_db_end)
 {
     off_t idx_size = lseek(idx_fd, 0, SEEK_END);
     if (idx_size < (off_t)INDEX_HEADER_SIZE) return false;
@@ -92,39 +92,29 @@ static bool is_index_in_sync(int idx_fd, int db_fd, uint8_t dim, off_t valid_db_
     IndexEntry last;
     deserialize_index_entry(&last, raw_last);
 
-    const size_t ch_size = (dim == 2) ? CHUNK_HEADER_2D_SIZE : CHUNK_HEADER_3D_SIZE;
+    const size_t ch_size = CHUNK_HEADER_SIZE;
     if (lseek(db_fd, (off_t)last.chunk_offset, SEEK_SET) == -1) return false;
 
-    uint8_t ch_buf[64];
+    uint8_t ch_buf[CHUNK_HEADER_SIZE];
     if (read(db_fd, ch_buf, ch_size) != (ssize_t)ch_size) return false;
 
-    uint32_t payload_size = 0;
-    if (dim == 2)
-    {
-        ChunkHeader2D ch;
-        deserialize_chunk_header_2d(&ch, ch_buf);
-        payload_size = ch.payload_size;
-    }
-    else
-    {
-        ChunkHeader3D ch;
-        deserialize_chunk_header_3d(&ch, ch_buf);
-        payload_size = ch.payload_size;
-    }
+    ChunkHeader ch;
+    deserialize_chunk_header(&ch, ch_buf);
+    uint32_t payload_size = ch.payload_size;
 
     off_t expected_end = (off_t)last.chunk_offset + (off_t)ch_size + (off_t)payload_size;
     return expected_end == valid_db_end;
 }
 
-static int rebuild_index_from_db(int idx_fd, int db_fd, uint8_t dim, off_t valid_db_end)
+static int rebuild_index_from_db(int idx_fd, int db_fd, off_t valid_db_end)
 {
     if (ftruncate(idx_fd, 0) == -1 || lseek(idx_fd, 0, SEEK_SET) == -1) return -1;
     if (write_index_header(idx_fd) != 0) return -1;
 
     if (lseek(db_fd, (off_t)FILE_HEADER_SIZE, SEEK_SET) == -1) return -1;
 
-    const size_t ch_size = (dim == 2) ? CHUNK_HEADER_2D_SIZE : CHUNK_HEADER_3D_SIZE;
-    uint8_t ch_buf[64];
+    const size_t ch_size = CHUNK_HEADER_SIZE;
+    uint8_t ch_buf[CHUNK_HEADER_SIZE];
 
     while (1)
     {
@@ -133,26 +123,12 @@ static int rebuild_index_from_db(int idx_fd, int db_fd, uint8_t dim, off_t valid
 
         if (read(db_fd, ch_buf, ch_size) != (ssize_t)ch_size) break;
 
-        int64_t start_time = 0, end_time = 0;
-        uint32_t payload_size = 0;
-        if (dim == 2)
-        {
-            ChunkHeader2D ch;
-            deserialize_chunk_header_2d(&ch, ch_buf);
-            if (ch.magic != PTDB_CHUNK_MAGIC) break;
-            start_time = ch.start_time;
-            end_time = ch.end_time;
-            payload_size = ch.payload_size;
-        }
-        else
-        {
-            ChunkHeader3D ch;
-            deserialize_chunk_header_3d(&ch, ch_buf);
-            if (ch.magic != PTDB_CHUNK_MAGIC) break;
-            start_time = ch.start_time;
-            end_time = ch.end_time;
-            payload_size = ch.payload_size;
-        }
+        ChunkHeader ch;
+        deserialize_chunk_header(&ch, ch_buf);
+        if (ch.magic != PTDB_CHUNK_MAGIC) break;
+        int64_t start_time = ch.start_time;
+        int64_t end_time = ch.end_time;
+        uint32_t payload_size = ch.payload_size;
 
         if ((off_t)payload_size > valid_db_end - offset - (off_t)ch_size) break;
         if (index_append(idx_fd, start_time, end_time, (uint64_t)offset, false) != 0) return -1;
@@ -162,7 +138,7 @@ static int rebuild_index_from_db(int idx_fd, int db_fd, uint8_t dim, off_t valid
     return 0;
 }
 
-int index_open_or_rebuild(const char *db_path, int db_fd, uint8_t dim, off_t valid_db_end)
+int index_open_or_rebuild(const char *db_path, int db_fd, off_t valid_db_end)
 {
     char idx_path[1024];
     if (build_idx_path(db_path, idx_path, sizeof(idx_path)) != 0) return -1;
@@ -170,9 +146,9 @@ int index_open_or_rebuild(const char *db_path, int db_fd, uint8_t dim, off_t val
     int idx_fd = open(idx_path, O_RDWR | O_CREAT, S_IWUSR | S_IRUSR);
     if (idx_fd == -1) return -1;
 
-    if (!is_index_in_sync(idx_fd, db_fd, dim, valid_db_end))
+    if (!is_index_in_sync(idx_fd, db_fd, valid_db_end))
     {
-        if (rebuild_index_from_db(idx_fd, db_fd, dim, valid_db_end) != 0)
+        if (rebuild_index_from_db(idx_fd, db_fd, valid_db_end) != 0)
         {
             close(idx_fd);
             return -1;

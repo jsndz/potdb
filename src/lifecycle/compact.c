@@ -16,7 +16,7 @@ static int read_db_file_header(const char *filepath, FileHeader *out)
 
     deserialize_file_header(out, raw);
     if (out->magic != PTDB_FILE_MAGIC || out->version != PTDB_VERSION ||
-        (out->dim != 2 && out->dim != 3))
+        out->dim < 2 || out->dim > PTDB_MAX_CHANNELS)
     {
         return -1;
     }
@@ -83,29 +83,17 @@ int ptdb_compact(const char *filepath, const PTDBConfig *config)
     void *pts = NULL;
     uint32_t cnt = 0;
     int rc;
+    float vals[PTDB_MAX_CHANNELS];
     while ((rc = ptdb_reader_next_chunk(reader, NULL, &pts, &cnt)) == 1)
     {
         for (uint32_t i = 0; i < cnt; i++)
         {
-            if (fh.dim == 2)
+            int64_t ts = 0;
+            ptdb_get_point_nd(pts, i, fh.dim, &ts, vals);
+            if (ptdb_insert_nd(writer, ts, vals, fh.dim) != PTDB_OK)
             {
-                Point2D p;
-                ptdb_get_point_2d(pts, i, &p);
-                if (ptdb_insert_2d(writer, p.timestamp, p.x, p.y) != PTDB_OK)
-                {
-                    status = PTDB_ERR_IO;
-                    break;
-                }
-            }
-            else
-            {
-                Point3D p;
-                ptdb_get_point_3d(pts, i, &p);
-                if (ptdb_insert_3d(writer, p.timestamp, p.x, p.y, p.z) != PTDB_OK)
-                {
-                    status = PTDB_ERR_IO;
-                    break;
-                }
+                status = PTDB_ERR_IO;
+                break;
             }
         }
         if (status != PTDB_OK) break;

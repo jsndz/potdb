@@ -12,7 +12,7 @@
 #include <sys/types.h>
 
 int index_init(const char *db_path);
-int index_open_or_rebuild(const char *db_path, int db_fd, uint8_t dim, off_t valid_db_end);
+int index_open_or_rebuild(const char *db_path, int db_fd, off_t valid_db_end);
 int index_append(int idx_fd, int64_t start_time, int64_t end_time, uint64_t chunk_offset, bool do_sync);
 
 int index_load(const char *db_path, IndexEntry **entries_out, size_t *count_out);
