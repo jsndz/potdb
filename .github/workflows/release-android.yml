@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: write
-  packages: write
 
 jobs:
   build-android-aar:
@@ -65,10 +64,12 @@ jobs:
           files: potdb-android-${{ steps.ver.outputs.version }}.aar
           generate_release_notes: true
 
-      - name: Publish AAR to GitHub Packages
+      - name: Publish AAR to Maven Central
         if: startsWith(github.ref, 'refs/tags/v')
         working-directory: bindings/android
-        run: gradle publish -PpotdbVersion="${{ steps.ver.outputs.version }}"
+        run: gradle publishToMavenCentral --no-configuration-cache -PpotdbVersion="${{ steps.ver.outputs.version }}"
         env:
-          GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}

@@ -1,12 +1,12 @@
 plugins {
     id("com.android.library") version "8.7.3"
     id("org.jetbrains.kotlin.android") version "2.0.21"
-    id("maven-publish")
+    id("com.vanniktech.maven.publish") version "0.34.0"
 }
 
 val potdbVersion: String = (project.findProperty("potdbVersion") as String?) ?: "0.1.0"
 
-group = "com.potdb"
+group = "io.github.jsndz"
 version = potdbVersion
 
 android {
@@ -45,37 +45,44 @@ android {
     kotlinOptions {
         jvmTarget = "11"
     }
-
-    publishing {
-        singleVariant("release") {
-            withSourcesJar()
-        }
-    }
 }
 
-publishing {
-    publications {
-        register<MavenPublication>("release") {
-            groupId = "com.potdb"
-            artifactId = "potdb-android"
-            version = potdbVersion
+mavenPublishing {
+    publishToMavenCentral(automaticRelease = true)
+    signAllPublications()
 
-            afterEvaluate {
-                from(components["release"])
+    coordinates(
+        groupId = "io.github.jsndz",
+        artifactId = "potdb-android",
+        version = potdbVersion,
+    )
+
+    pom {
+        name.set("potDB Android")
+        description.set("Embedded time-series and spatial database for Android (JNI + Kotlin)")
+        inceptionYear.set("2026")
+        url.set("https://github.com/jsndz/potdb")
+
+        licenses {
+            license {
+                name.set("MIT License")
+                url.set("https://opensource.org/licenses/MIT")
+                distribution.set("repo")
             }
         }
-    }
 
-    repositories {
-        maven {
-            name = "GitHubPackages"
-            url = uri("https://maven.pkg.github.com/jsndz/potdb")
-            credentials {
-                username = System.getenv("GITHUB_ACTOR")
-                    ?: project.findProperty("gpr.user") as String?
-                password = System.getenv("GITHUB_TOKEN")
-                    ?: project.findProperty("gpr.key") as String?
+        developers {
+            developer {
+                id.set("jsndz")
+                name.set("Jaison")
+                url.set("https://github.com/jsndz")
             }
+        }
+
+        scm {
+            url.set("https://github.com/jsndz/potdb")
+            connection.set("scm:git:git://github.com/jsndz/potdb.git")
+            developerConnection.set("scm:git:ssh://git@github.com/jsndz/potdb.git")
         }
     }
 }

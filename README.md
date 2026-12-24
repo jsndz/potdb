@@ -157,9 +157,14 @@ int main(void) {
 
 ## Bindings & Releases
 
-Prebuilt artifacts are automatically built and attached to **GitHub Releases** on every `v*` tag:
+Prebuilt artifacts are automatically built and published on every `v*` tag:
 
-- **Android (Kotlin / JNI)** — `potdb-android-<version>.aar` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, 16 KB page-size aligned for Android 15+). See [`bindings/android/README.md`](bindings/android/README.md).
+- **Android (Kotlin / JNI)** — Published to **Maven Central** (`io.github.jsndz:potdb-android`) and attached to GitHub Releases as `potdb-android-<version>.aar` (`arm64-v8a`, `armeabi-v7a`, `x86_64`, 16 KB page-size aligned for Android 15+). See [`bindings/android/README.md`](bindings/android/README.md).
+  ```kotlin
+  dependencies {
+      implementation("io.github.jsndz:potdb-android:0.2.0")
+  }
+  ```
 - **Web (WebAssembly)** — `potdb-wasm-<version>.tar.gz` (`@potdb/wasm`, ~59 KB `.wasm`, ES-module loader with `IDBFS` persistence). See [`wasm.md`](wasm.md) and [`bindings/wasm/potdb_client.js`](bindings/wasm/potdb_client.js).
 - **Architecture & Channels (`v2`)** — See [`explain.md`](explain.md) for the module-by-module walkthrough.
 

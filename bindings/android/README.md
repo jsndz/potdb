@@ -1,32 +1,12 @@
 # Using potDB in Android (Kotlin + JNI)
 
-## Option 1: GitHub Packages (Gradle Dependency)
+## Option 1: Maven Central (Recommended)
 
-Add the GitHub Packages repository to your app's `settings.gradle.kts` (requires a GitHub PAT with `read:packages` scope):
-
-```kotlin
-dependencyResolutionManagement {
-    repositories {
-        google()
-        mavenCentral()
-        maven {
-            url = uri("https://maven.pkg.github.com/jsndz/potdb")
-            credentials {
-                username = System.getenv("GITHUB_ACTOR")
-                    ?: providers.gradleProperty("gpr.user").orNull
-                password = System.getenv("GITHUB_TOKEN")
-                    ?: providers.gradleProperty("gpr.key").orNull
-            }
-        }
-    }
-}
-```
-
-Then add the dependency in `app/build.gradle.kts`:
+No token or custom repository URL is required. Just add the dependency in `app/build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.potdb:potdb-android:0.2.0")
+    implementation("io.github.jsndz:potdb-android:0.2.0")
 }
 ```
 
@@ -109,7 +89,13 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-GitHub Actions builds `potdb-android-0.2.0.aar` (with `arm64-v8a`, `armeabi-v7a`, and `x86_64` prebuilt `.so` libraries), attaches it to the GitHub Release, and publishes `com.potdb:potdb-android:0.2.0` to GitHub Packages.
+GitHub Actions builds `potdb-android-0.2.0.aar` (with `arm64-v8a`, `armeabi-v7a`, and `x86_64` prebuilt `.so` libraries), attaches it to the GitHub Release, and publishes `io.github.jsndz:potdb-android:0.2.0` to Maven Central.
+
+Required GitHub repository secrets (**Settings → Secrets and variables → Actions**):
+- `MAVEN_CENTRAL_USERNAME` — Sonatype Central Portal user token username
+- `MAVEN_CENTRAL_PASSWORD` — Sonatype Central Portal user token password
+- `SIGNING_KEY` — ASCII-armored GPG private key (`gpg --export-secret-keys --armor <KEY_ID>`)
+- `SIGNING_KEY_PASSWORD` — Passphrase for the GPG key
 
 ## Notes
 - Always store `.db`, `.db.idx`, and `.db.sidx` inside **`context.filesDir`** (full POSIX support for `flock`, `fsync`, `ftruncate`, `lseek`).
