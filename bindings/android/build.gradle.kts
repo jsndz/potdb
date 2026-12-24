@@ -1,6 +1,7 @@
 plugins {
     id("com.android.library") version "8.7.3"
     id("org.jetbrains.kotlin.android") version "2.0.21"
+    id("maven-publish")
 }
 
 val potdbVersion: String = (project.findProperty("potdbVersion") as String?) ?: "0.1.0"
@@ -43,5 +44,38 @@ android {
 
     kotlinOptions {
         jvmTarget = "11"
+    }
+
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+        }
+    }
+}
+
+publishing {
+    publications {
+        register<MavenPublication>("release") {
+            groupId = "com.potdb"
+            artifactId = "potdb-android"
+            version = potdbVersion
+
+            afterEvaluate {
+                from(components["release"])
+            }
+        }
+    }
+
+    repositories {
+        maven {
+            name = "GitHubPackages"
+            url = uri("https://maven.pkg.github.com/jsndz/potdb")
+            credentials {
+                username = System.getenv("GITHUB_ACTOR")
+                    ?: project.findProperty("gpr.user") as String?
+                password = System.getenv("GITHUB_TOKEN")
+                    ?: project.findProperty("gpr.key") as String?
+            }
+        }
     }
 }

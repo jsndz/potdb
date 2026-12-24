@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   build-android-aar:
@@ -63,3 +64,11 @@ jobs:
         with:
           files: potdb-android-${{ steps.ver.outputs.version }}.aar
           generate_release_notes: true
+
+      - name: Publish AAR to GitHub Packages
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: bindings/android
+        run: gradle publish -PpotdbVersion="${{ steps.ver.outputs.version }}"
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

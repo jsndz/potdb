@@ -1,6 +1,36 @@
 # Using potDB in Android (Kotlin + JNI)
 
-## Option 1: Prebuilt `.aar` from GitHub Releases (Recommended)
+## Option 1: GitHub Packages (Gradle Dependency)
+
+Add the GitHub Packages repository to your app's `settings.gradle.kts` (requires a GitHub PAT with `read:packages` scope):
+
+```kotlin
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven {
+            url = uri("https://maven.pkg.github.com/jsndz/potdb")
+            credentials {
+                username = System.getenv("GITHUB_ACTOR")
+                    ?: providers.gradleProperty("gpr.user").orNull
+                password = System.getenv("GITHUB_TOKEN")
+                    ?: providers.gradleProperty("gpr.key").orNull
+            }
+        }
+    }
+}
+```
+
+Then add the dependency in `app/build.gradle.kts`:
+
+```kotlin
+dependencies {
+    implementation("com.potdb:potdb-android:0.2.0")
+}
+```
+
+## Option 2: Prebuilt `.aar` from GitHub Releases
 
 Users do **not** need the Android NDK, CMake, or the potDB C source code.
 
@@ -14,7 +44,7 @@ dependencies {
 }
 ```
 
-## Option 2: Build from Source (NDK + CMake)
+## Option 3: Build from Source (NDK + CMake)
 
 Requires Android NDK (`27.2.12479018`+) and CMake (`3.22.1`+):
 
@@ -79,7 +109,7 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-GitHub Actions builds `potdb-android-0.2.0.aar` (with `arm64-v8a`, `armeabi-v7a`, and `x86_64` prebuilt `.so` libraries) and attaches it directly to the GitHub Release.
+GitHub Actions builds `potdb-android-0.2.0.aar` (with `arm64-v8a`, `armeabi-v7a`, and `x86_64` prebuilt `.so` libraries), attaches it to the GitHub Release, and publishes `com.potdb:potdb-android:0.2.0` to GitHub Packages.
 
 ## Notes
 - Always store `.db`, `.db.idx`, and `.db.sidx` inside **`context.filesDir`** (full POSIX support for `flock`, `fsync`, `ftruncate`, `lseek`).

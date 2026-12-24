@@ -8,3 +8,5 @@
 -keep class com.potdb.QueryRange3D { *; }
 -keep class com.potdb.QueryResult2D { *; }
 -keep class com.potdb.QueryResult3D { *; }
+-keep class com.potdb.QueryResultND { *; }
+-keep class com.potdb.PotDBStats { *; }
